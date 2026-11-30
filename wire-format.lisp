@@ -1113,7 +1113,7 @@
                (sb-impl::get-external-format-or-lose :utf-8)))
              string start end 0 nil))
   #-sbcl
-  (babel:string-to-octets string))
+  (string-to-utf8-octets string))
 
 ;; The number of bytes to reserve to write a 'uint32' for the length of
 ;; a sub-message. In theory a uint32 should reserve 5 bytes,
@@ -1197,7 +1197,7 @@
                         (sb-impl::utf8->string-aref buffer idx (i+ idx len)
                                                     #-old-sbcl-ef-logic nil))))))
             #-sbcl
-            (babel:octets-to-string buffer :start idx :end (i+ idx len) :encoding :utf-8)
+            (utf8-octets-to-string buffer :start idx :end (i+ idx len))
             (i+ idx len))))
 
 (defun decode-octets (buffer index)

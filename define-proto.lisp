@@ -318,6 +318,7 @@ as well as type. VALUE-DESCRIPTORS is a list of enum-value-descriptor objects."
          (key2json (fintern "~A-KEYWORD-TO-JSON" type))
          (json2key (fintern "~A-JSON-TO-KEYWORD" type))
          (json-to-enum (make-hash-table :test #'equal))
+         (json-to-enum-entries nil)
          (values (stable-sort (copy-seq value-descriptors) #'<
                               :key #'enum-value-descriptor-value))
          (min-value (enum-value-descriptor-value (first values)))
@@ -334,6 +335,8 @@ as well as type. VALUE-DESCRIPTORS is a list of enum-value-descriptor objects."
               (setf (gethash custom-json json-to-enum) enum))
             (unless (gethash (format nil "~D" value) json-to-enum)
               (setf (gethash (format nil "~D" value) json-to-enum) enum))))
+    (maphash (lambda (k v) (push (cons k v) json-to-enum-entries))
+             json-to-enum)
     `(progn
        (defun ,key2int (enum)
          (declare (type ,open-type enum))
@@ -380,7 +383,15 @@ as well as type. VALUE-DESCRIPTORS is a list of enum-value-descriptor objects."
                    collect `(,enum ,(format nil "\"~A\"" json-name)))))
        (defun ,json2key (name)
          (declare (type string name))
-         (values (gethash name ,json-to-enum)))
+         (values
+          (gethash name
+                   (load-time-value
+                    (let ((ht (make-hash-table :test #'equal
+                                               :size ,(length json-to-enum-entries))))
+                      (dolist (entry ',json-to-enum-entries)
+                        (setf (gethash (car entry) ht) (cdr entry)))
+                      ht)
+                    t))))
        (setf (get ',type 'enum-int-to-keyword) ',int2key)
        (setf (get ',type 'enum-keyword-to-int) ',key2int)
        (setf (get ',type 'enum-keyword-to-json) ',key2json)

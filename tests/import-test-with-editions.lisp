@@ -4,7 +4,7 @@
 ;;; license that can be found in the LICENSE file or at
 ;;; https://opensource.org/licenses/MIT.
 
-(defpackage #:cl-protobufs.test.import
+(defpackage #:cl-protobufs.test.import-edition
   (:use #:cl
         #:clunit
         #:cl-protobufs.com.example)
@@ -12,7 +12,7 @@
                     (#:pi #:cl-protobufs.implementation))
   (:export :run))
 
-(in-package #:cl-protobufs.test.import)
+(in-package #:cl-protobufs.test.import-edition)
 
 
 (defsuite import-edition-suite (cl-protobufs.test:root-suite))

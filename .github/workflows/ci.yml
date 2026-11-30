@@ -15,7 +15,7 @@ jobs:
       contents: read
     strategy:
       matrix:
-        lisp: [ sbcl, ccl ]
+        lisp: [ sbcl, ccl, abcl ]
 
     steps:
       - name: Update apt package list

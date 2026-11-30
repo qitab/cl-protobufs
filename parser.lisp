@@ -188,16 +188,6 @@ caret string that visually marks the error position in the line."
     (values (parse-string stream) 'string)
     (values (parse-token stream) 'symbol)))
 
-(defun string-to-utf8-octets (string)
-  "Convert a STRING to a UTF-8 encoded octet array."
-  #+sbcl (sb-ext:string-to-octets string :external-format :utf-8)
-  #-sbcl (babel:string-to-octets string))
-
-(defun utf8-octets-to-string (octets)
-  "Convert a UTF-8 encoded OCTETS array to a Lisp string."
-  #+sbcl (sb-ext:octets-to-string octets :external-format :utf-8)
-  #-sbcl (babel:octets-to-string octets :encoding :utf-8))
-
 (defun-inline emit-utf8-code-point (code add-octet)
   "Encode Unicode scalar value CODE as 1 to 4 UTF-8 bytes via ADD-OCTET."
   (declare (type (integer 0 #x10FFFF) code)

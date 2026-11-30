@@ -237,8 +237,10 @@ double_field: nan
          (msg (proto:parse-text-format
                'test-pb:text-format-test
                :stream (make-string-input-stream msg-string))))
-    (assert-eql float-features:single-float-nan (test-pb:float-field msg))
-    (assert-eql float-features:double-float-nan (test-pb:double-field msg))
+    (assert-true (and (typep (test-pb:float-field msg) 'single-float)
+                      (float-features:float-nan-p (test-pb:float-field msg))))
+    (assert-true (and (typep (test-pb:double-field msg) 'double-float)
+                      (float-features:float-nan-p (test-pb:double-field msg))))
     (assert-equality #'string=
         msg-string (format nil "~@/cl-protobufs:fmt/" msg)))
 
@@ -380,7 +382,8 @@ string_fields: 'let'
 string_fields: '#litten'"))))
 
     (assert-equalp "#<TEXT-FORMAT-TEST string_fields: \"row\" string_fields: \"pika\" string_fields: \"chu\" string_fields: \"let\" string_fields: \"#litten\" int_vals: 1 int_vals: 2 int_vals: 3 int_vals: 4 repeated_message { int_field: 1 } repeated_message { int_field: 2 } repeated_message { int_field: 3 } >"
-        (format nil "~A" msg))))
+        (let ((*package* (find-package :cl-protobufs.test-proto)))
+          (format nil "~A" msg)))))
 
 ;; Test print-text-format
 (deftest print-text-format-test (text-format-suite)

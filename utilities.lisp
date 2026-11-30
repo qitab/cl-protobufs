@@ -647,3 +647,128 @@ Parameters:
 #+lispworks
 (defmacro without-redefinition-warnings (() &body body) ; lint: disable=MISSING-DOCUMENTATION
   `(let ((dspec:*redefinition-action* :quiet)) ,@body))
+
+;;; UTF-8 encoding/decoding helpers
+
+;; On UTF-16 Lisps such as ABCL (CHAR-CODE-LIMIT = #x10000), Babel's :UTF-8
+;; codec does not handle UTF-16 surrogate pairs for non-BMP code points.
+#.(if (< char-code-limit #x110000)
+      '(progn
+         (defun utf16-string-to-utf8-octets (string)
+           "Encode UTF-16 STRING into a simple (UNSIGNED-BYTE 8) UTF-8 vector."
+           (declare (type string string))
+           (let* ((len (length string))
+                  (out (make-array len :element-type '(unsigned-byte 8)
+                                       :adjustable t :fill-pointer 0))
+                  (i 0))
+             (loop while (< i len) do
+               (let ((code (char-code (char string i))))
+                 (incf i)
+                 (when (and (<= #xD800 code #xDBFF) (< i len))
+                   (let ((low (char-code (char string i))))
+                     (when (<= #xDC00 low #xDFFF)
+                       (setf code (+ #x10000
+                                     (ash (- code #xD800) 10)
+                                     (- low #xDC00)))
+                       (incf i))))
+                 ;; Replace unpaired UTF-16 surrogates with U+FFFD so emitted UTF-8 is valid.
+                 (when (<= #xD800 code #xDFFF)
+                   (setf code #xFFFD))
+                 (cond ((<= code #x7F)
+                        (vector-push-extend code out))
+                       ((<= code #x7FF)
+                        (vector-push-extend (logior #xC0 (ash code -6)) out)
+                        (vector-push-extend (logior #x80 (logand code #x3F)) out))
+                       ((<= code #xFFFF)
+                        (vector-push-extend (logior #xE0 (ash code -12)) out)
+                        (vector-push-extend (logior #x80 (logand (ash code -6) #x3F)) out)
+                        (vector-push-extend (logior #x80 (logand code #x3F)) out))
+                       (t
+                        (vector-push-extend (logior #xF0 (ash code -18)) out)
+                        (vector-push-extend (logior #x80 (logand (ash code -12) #x3F)) out)
+                        (vector-push-extend (logior #x80 (logand (ash code -6) #x3F)) out)
+                        (vector-push-extend (logior #x80 (logand code #x3F)) out)))))
+             (let ((result (make-array (length out) :element-type '(unsigned-byte 8))))
+               (replace result out)
+               result)))
+
+         (defun utf8-octets-to-utf16-string (octets start end)
+           "Decode UTF-8 OCTETS in [START, END) into a UTF-16 Lisp string."
+           (let ((out (make-array (- end start) :element-type 'character
+                                                :adjustable t :fill-pointer 0))
+                 (i start))
+             (flet ((cont-p (b) (= (logand b #xC0) #x80)))
+               (loop while (< i end) do
+                 (let ((b0 (aref octets i)))
+                   (incf i)
+                   (cond ((< b0 #x80)
+                          (vector-push-extend (code-char b0) out))
+                         ((<= #xC2 b0 #xDF)
+                          (if (and (< i end) (cont-p (aref octets i)))
+                              (let ((b1 (aref octets i)))
+                                (incf i)
+                                (vector-push-extend
+                                 (code-char (logior (ash (logand b0 #x1F) 6)
+                                                    (logand b1 #x3F)))
+                                 out))
+                              (vector-push-extend (code-char #xFFFD) out)))
+                         ((<= #xE0 b0 #xEF)
+                          (let ((lo1 (if (= b0 #xE0) #xA0 #x80))
+                                (hi1 (if (= b0 #xED) #x9F #xBF)))
+                            (if (and (< i end) (<= lo1 (aref octets i) hi1))
+                                (let ((b1 (aref octets i)))
+                                  (incf i)
+                                  (if (and (< i end) (cont-p (aref octets i)))
+                                      (let ((b2 (aref octets i)))
+                                        (incf i)
+                                        (vector-push-extend
+                                         (code-char (logior (ash (logand b0 #x0F) 12)
+                                                            (ash (logand b1 #x3F) 6)
+                                                            (logand b2 #x3F)))
+                                         out))
+                                      (vector-push-extend (code-char #xFFFD) out)))
+                                (vector-push-extend (code-char #xFFFD) out))))
+                         ((<= #xF0 b0 #xF4)
+                          (let ((lo1 (if (= b0 #xF0) #x90 #x80))
+                                (hi1 (if (= b0 #xF4) #x8F #xBF)))
+                            (if (and (< i end) (<= lo1 (aref octets i) hi1))
+                                (let ((b1 (aref octets i)))
+                                  (incf i)
+                                  (if (and (< i end) (cont-p (aref octets i)))
+                                      (let ((b2 (aref octets i)))
+                                        (incf i)
+                                        (if (and (< i end) (cont-p (aref octets i)))
+                                            (let* ((b3 (aref octets i))
+                                                   (code (logior (ash (logand b0 #x07) 18)
+                                                                 (ash (logand b1 #x3F) 12)
+                                                                 (ash (logand b2 #x3F) 6)
+                                                                 (logand b3 #x3F)))
+                                                   (offset (- code #x10000)))
+                                              (incf i)
+                                              (vector-push-extend
+                                               (code-char (+ #xD800 (ash offset -10))) out)
+                                              (vector-push-extend
+                                               (code-char (+ #xDC00 (logand offset #x3FF))) out))
+                                            (vector-push-extend (code-char #xFFFD) out)))
+                                      (vector-push-extend (code-char #xFFFD) out)))
+                                (vector-push-extend (code-char #xFFFD) out))))
+                         (t
+                          (vector-push-extend (code-char #xFFFD) out))))))
+             (let ((result (make-string (length out))))
+               (replace result out)
+               result))))
+      '(progn))
+
+(defun string-to-utf8-octets (string)
+  "Convert a STRING to a UTF-8 encoded octet array."
+  #+sbcl (sb-ext:string-to-octets string :external-format :utf-8)
+  #-sbcl #.(if (>= char-code-limit #x110000)
+               '(babel:string-to-octets string :encoding :utf-8)
+               '(utf16-string-to-utf8-octets string)))
+
+(defun utf8-octets-to-string (octets &key (start 0) (end (length octets)))
+  "Convert a UTF-8 encoded OCTETS array in [START, END) to a Lisp string."
+  #+sbcl (sb-ext:octets-to-string octets :external-format :utf-8 :start start :end end)
+  #-sbcl #.(if (>= char-code-limit #x110000)
+               '(babel:octets-to-string octets :start start :end end :encoding :utf-8)
+               '(utf8-octets-to-utf16-string octets start end)))

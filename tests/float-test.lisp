@@ -23,18 +23,18 @@ Parameters
 
 (deftest test-inf-nan (float-suite)
   (flet ((test-pack (pack)
-           (assert-eql
-               (pb:float-pack.single-float-nan pack)
-               float-features:single-float-nan)
+           (assert-true
+               (and (typep (pb:float-pack.single-float-nan pack) 'single-float)
+                    (float-features:float-nan-p (pb:float-pack.single-float-nan pack))))
            (assert-eql
                (pb:float-pack.single-float-positive-infinity pack)
                float-features:single-float-positive-infinity)
            (assert-eql
                (pb:float-pack.single-float-negative-infinity pack)
                float-features:single-float-negative-infinity)
-           (assert-eql
-               (pb:float-pack.double-float-nan pack)
-               float-features:double-float-nan)
+           (assert-true
+               (and (typep (pb:float-pack.double-float-nan pack) 'double-float)
+                    (float-features:float-nan-p (pb:float-pack.double-float-nan pack))))
            (assert-eql
                (pb:float-pack.double-float-positive-infinity pack)
                float-features:double-float-positive-infinity)

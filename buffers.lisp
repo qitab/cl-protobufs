@@ -693,7 +693,7 @@ and rewind BUFFER so that it is empty."
                         (loop (let ((bits (ldb (byte 7 0) val)))
                                 (setq val (ash val -7))
                                 (fast-octet-out buffer
-                                                (ilogior bits (if (i= val 0) 0 128)))
+                                                (ilogior bits (if (eql val 0) 0 128)))
                                 (iincf n))
                               (when (eql val 0) (return n)))))))))
 
