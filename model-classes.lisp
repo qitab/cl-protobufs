@@ -377,27 +377,6 @@ Parameters:
               (eq (proto-message-type msg-desc) :extends)))
     (format stream "~S" (proto-class msg-desc))))
 
-;; Extensions protocol
-(defgeneric get-extension (object slot)
-  (:documentation
-   "Returns the value of the extended slot SLOT in OBJECT."))
-
-(defgeneric set-extension (object slot value)
-  (:documentation
-   "Sets the value of the extended slot SLOT to VALUE in OBJECT."))
-
-(defgeneric has-extension (object slot)
-  (:documentation
-   "Returns true iff there is an extended slot named SLOT in OBJECT.")
-  ;; It's an error to call {get,set,clear}-extension on a non-extendable object.
-  (:method ((object standard-object) slot)
-    (declare (ignore slot))
-    nil))
-
-(defgeneric clear-extension (object slot)
-  (:documentation
-   "Clears the value of the extended slot SLOT from OBJECT."))
-
 (defconstant $empty-default 'empty-default
   "The marker used in 'proto-default' used to indicate that there is no default value.")
 

@@ -1364,6 +1364,130 @@ function) then there is no guarantee on the serialize function working properly.
       (collect-form `(record-protobuf-object ',type ,msg-desc :message))
       `(progn ,@type-forms ,@forms))))
 
+#+sbcl
+(progn (sb-ext:define-load-time-global *extension-fields*
+           (make-hash-table :weakness :key :test #'eq :synchronized t)
+         "Map of message to populated extension fields")
+       ;; "It's an error to call {get,set,clear}-extension on a non-extendable object."
+       ;; so we track which types support those operations.
+       (sb-ext:define-load-time-global *extensible-types* (make-hash-table :test #'eq)
+         "Set of extensible messages"))
+#-sbcl
+(progn (defvar *extension-fields* (tg:make-weak-hash-table :weakness :key :test #'eq)) ; NOLINT
+       (defvar *extensible-types* (make-hash-table :test #'eq))) ; NOLINT
+
+(defun get-extension (object slot)
+  "Returns the value of the extended slot SLOT in OBJECT."
+  (declare (structure-object object) (symbol slot))
+  (let ((extensions (gethash object *extension-fields*)))
+    ;; Use CDR of a cons so that we never have to SETF in the hash-table again for OBJECT
+    ;; after it has any extension fields.
+    (let ((cell (assoc slot (cdr extensions) :test #'eq)))
+      (when cell
+        (return-from get-extension (cdr cell)))))
+  (let* ((defaults (gethash (type-of object) *extensible-types*))
+         (field (assoc slot defaults :test #'eq)))
+    (unless field
+      (error "No method for GET-EXTENSION on ~S and ~S" object slot))
+    (let ((def (cdr field)))
+      (if (functionp def) (funcall def) def))))
+
+;;; Note that for SBCL we explicitly do not support arena-allocated messages
+;;; with extension fields in them. The global hash-table of extension slots
+;;; would erroneously point to an arena. The only way to implement extensible
+;;; messages is with an alist hanging off the message.
+;;;
+(defun set-extension (object slot value)
+  "Sets the value of the extended slot SLOT to VALUE in OBJECT."
+  (declare (structure-object object) (symbol slot))
+  (let* ((ht *extension-fields*)
+         (extensions (gethash object ht))
+         (alist (cdr extensions)))
+    (let ((found (assoc slot alist :test #'eq))) ; fast path, no locking
+      (when found (return-from set-extension (setf (cdr found) value))))
+    (unless (assoc slot (gethash (type-of object) *extensible-types*) :test #'eq)
+      (error "No method for SET-EXTENSION on ~S and ~S" object slot))
+    #+sbcl
+    (progn
+      ;; Ensure that an EXTENSIONS header cons exists for this object.
+      (unless extensions
+        (sb-ext:with-locked-hash-table (ht)
+          (unless (setf extensions (gethash object ht)) ; locked double-check
+            (setf extensions (list nil))
+            (setf (gethash object ht) extensions)))
+        (setf alist (cdr extensions))
+        (let ((found (assoc slot alist :test #'eq))) ; ALIST could still be NIL, that's fine
+          (when found (return-from set-extension (setf (cdr found) value)))))
+      ;; No cell existed for this extension. Atomically add one.
+      (let ((cell (cons slot value)))
+        (loop
+          (let* ((new (cons cell alist))
+                 (actual-old (sb-ext:cas (cdr extensions) alist new)))
+            (if (eq alist actual-old) (return))
+            (setq alist actual-old)
+            (let ((found (assoc slot alist :test #'eq)))
+              (when found (return (setf (cdr found) value))))))))
+    #-sbcl
+    (if extensions
+        (setf (cdr extensions) (acons slot value alist))
+        (setf (gethash object ht) (list nil (cons slot value)))))
+  value)
+
+(defun clear-extension (object slot)
+  "Clears the value of the extended slot SLOT from OBJECT."
+  (declare (structure-object object) (symbol slot))
+  (let* ((extensions (gethash object *extension-fields*))
+         (alist (cdr extensions))
+         (cell (assoc slot alist :test #'eq)))
+    (when cell
+      ;; We cannot remove OBJECT from *EXTENSION-FIELDS*. Unless the entire
+      ;; SET-EXTENSION function were under the mutex, there would be a race:
+      ;; a thread could compare-and-swap the CDR of EXTENSIONS to non-NIL
+      ;; just as we've decided that OBJECT could be removed.
+      #+sbcl ; atomically remove the extension cell
+      (loop
+        (let* ((new (remove cell alist :test #'eq))
+               (actual-old (sb-ext:cas (cdr extensions) alist new)))
+          (if (eq alist actual-old) (return))
+          (setq alist actual-old
+                cell (assoc slot alist :test #'eq))
+          (unless cell
+            (return-from clear-extension nil))))
+      #-sbcl
+      (setf (cdr extensions) (remove cell alist :test #'eq))
+      (return-from clear-extension t)))
+  (let ((defaults (gethash (type-of object) *extensible-types*)))
+    (unless (assoc slot defaults :test #'eq)
+      (error "No method for CLEAR-EXTENSION on ~S and ~S" object slot))))
+
+(defun has-extension (object slot)
+  "Returns true iff there is an extended slot named SLOT in OBJECT."
+  (declare (symbol slot))
+  (let ((extensions (gethash object *extension-fields*)))
+    (if (assoc slot (cdr extensions) :test #'eq) t nil)))
+
+(defun note-extensible-type (type field default accessor-name type-checker)
+  "Record DEFAULT (a constant value or zero-arg thunk) for FIELD in TYPE.
+Also define ACCESSOR-NAME as a function and (SETF ACCESSOR-NAME) using TYPE-CHECKER"
+  (declare (symbol type field) (function type-checker))
+  (let* ((dictionary (gethash type *extensible-types*))
+         (cell (assoc field dictionary :test #'eq)))
+    (if cell
+        (setf (cdr cell) default)
+        (setf (gethash type *extensible-types*) (acons field default dictionary))))
+  ;; We install EXT$ accessors via (SETF FDEFINITION) rather than top-level DEFUN.
+  ;; protoc-gen-cl-pb ignores the enclosing message scope for nested extensions,
+  ;; so multiple nested extensions with the same field name in one file (notably
+  ;; MessageSet's message_set_extension) collide on the same symbol and accessor
+  ;; name, which would trigger a compile-file duplicate-definition warning.
+  ;; Colliding nested extensions do not actually work (later definitions clobber
+  ;; earlier type-checkers/defaults and share one slot key); a real fix requires
+  ;; qualifying nested extension names in protoc-gen-cl-pb.
+  (setf (fdefinition `(setf ,accessor-name))
+        (lambda (value object) (set-extension object field (funcall type-checker value))))
+  (setf (fdefinition accessor-name) (lambda (object) (get-extension object field)))
+  t)
+
 (defmacro define-extend (type (&key name options) &body fields)
   "Define an extension to the message named TYPE. See define-message for descriptions of the
    NAME, OPTIONS, and FIELDS parameters."
@@ -1410,32 +1534,24 @@ function) then there is no guarantee on the serialize function working properly.
                  ;; The field name
                  (fname (field-data-external-slot-name new-slot))
                  (accessor-name (fintern "EXT$~A$~A" fname type))
-                 (stable (fintern "~A-VALUES" sname))
                  (stype (field-data-type new-slot))
                  (reader (or (field-data-accessor new-slot)
                              (symbol-name sname)))
                  (default (field-data-initform new-slot)))
-            ;; For the extended slots, each slot gets its own table
-            ;; keyed by the object, which lets us avoid having a slot in each
-            ;; instance that holds a table keyed by the slot name
+            ;; Extended slot values live in the global *EXTENSION-FIELDS* weak
+            ;; hash table (keyed by object, mapping to a header cons whose CDR
+            ;; is an alist of (field-name . value)), avoiding a slot in each
+            ;; message instance.
             ;; Multiple 'define-extends' on the same class in the same image
-            ;; will result in harmless redefinitions, so squelch the warnings.
+            ;; do not actually do the right thing! Caveat emptor.
             (collect-form
-             `(without-redefinition-warnings ()
-                (let ((,stable (tg:make-weak-hash-table :weakness :key :test #'eq)))
-                  (defun ,accessor-name (object)
-                    (values (gethash object ,stable ,default)))
-                  (defun (setf ,accessor-name) (value object)
-                    #-ccl (declare (type ,stype value))
-                    (setf (gethash object ,stable) value))
-                  (defmethod get-extension ((object ,type) (slot (eql ',fname)))
-                    (values (gethash object ,stable ,default)))
-                  (defmethod set-extension ((object ,type) (slot (eql ',fname)) value)
-                    (setf (gethash object ,stable) value))
-                  (defmethod has-extension ((object ,type) (slot (eql ',fname)))
-                    (nth-value 1 (gethash object ,stable)))
-                  (defmethod clear-extension ((object ,type) (slot (eql ',fname)))
-                    (remhash object ,stable)))
+             `(progn
+                (note-extensible-type
+                   ',type ',fname
+                   ,(if (constantp default) default `(lambda () ,default))
+                   ',accessor-name
+                   #+ccl #'identity ; it complains about forward-ref'd types
+                   #-ccl (lambda (x) (the ,stype x)))
                 (define-overloads standard ,type
                   ;; the name on the left becomes the name on the right
                   ,reader ,accessor-name)))

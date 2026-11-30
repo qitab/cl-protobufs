@@ -635,19 +635,6 @@ Parameters:
         :format-control format-control
         :format-arguments format-arguments))
 
-
-#-(or allegro lispworks)
-(defmacro without-redefinition-warnings (() &body body) ; lint: disable=MISSING-DOCUMENTATION
-  `(progn ,@body))
-
-#+allegro
-(defmacro without-redefinition-warnings (() &body body) ; lint: disable=MISSING-DOCUMENTATION
-  `(excl:without-redefinition-warnings ,@body))
-
-#+lispworks
-(defmacro without-redefinition-warnings (() &body body) ; lint: disable=MISSING-DOCUMENTATION
-  `(let ((dspec:*redefinition-action* :quiet)) ,@body))
-
 ;;; UTF-8 encoding/decoding helpers
 
 ;; On UTF-16 Lisps such as ABCL (CHAR-CODE-LIMIT = #x10000), Babel's :UTF-8
