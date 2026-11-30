@@ -179,13 +179,15 @@ Parameters
 (deftest test-message-type-checking (vector-suite)
   (let ((outer-proto (make-outer-proto)))
     ;; If you remove type-checking this won't work.
-    ;; todo(jgodbout): Find why ABCL isn't working...
-    #-(or opt abcl)
+    ;; Only SBCL (non-opt) treats (declare (type ...)) as a runtime assertion.
+    #-(or opt abcl ccl)
     (dolist (element (list nil 1 "a"))
       (handler-case
           (outer-proto.push-repeated-proto element outer-proto)
         (error (condition) (assert-true (typep condition 'type-error)))
-        (:no-error () (assert-fail "Should have received an error."))))
+        (:no-error (&rest values)
+          (declare (ignore values))
+          (assert-fail "Should have received an error."))))
     (assert-true (outer-proto.push-repeated-proto (make-repeated-proto) outer-proto))))
 
 

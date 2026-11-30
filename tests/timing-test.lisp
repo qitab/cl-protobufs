@@ -195,6 +195,13 @@ In benchy mode, measure BODY for BENCHMARK-NAME and record JSON metrics."
        (run-single-benchmark ,benchmark-name ,default-iterations (lambda () ,@body))
        (progn
          (print ,label)
+         ;; trivial-benchmark's table formatter errors on CCL's FORMAT (~v{ inside ~{).
+         #+ccl
+         (multiple-value-bind (cpu-ns real-ns)
+             (measure-iterations ,default-iterations (lambda () ,@body))
+           (format t "~&~A: ~,2f ns/op cpu, ~,2f ns/op real (~D iters)~%"
+                   ,label cpu-ns real-ns ,default-iterations))
+         #-ccl
          (benchmark:with-timing (,default-iterations)
            ,@body))))
 
@@ -526,19 +533,22 @@ generates the optimized (de)serializers for MSG's type."
       (funcall make-optimized)
       (run-pair "Optimized"))))
 
+(defun install-optimized-codecs (message-type)
+  "Generate and install compiled (de)serializers for MESSAGE-TYPE at runtime."
+  (let ((desc (find-message-descriptor message-type :error-p t)))
+    (handler-bind ((style-warning #'muffle-warning))
+      (eval (pi::generate-serializer desc))
+      (eval (pi::generate-deserializer desc)))))
+
 (deftest enum-serialization-times (timing-suite)
   (let ((small (loop for i below 64 collect (if (oddp i) :baz :auto)))
         (large (loop for i below 64 collect (intern (format nil "S~D" (mod i 24)) :keyword))))
     (run-enum-benchmarks "Small"
                          (serial-proto:make-message-v2 :e :baz :e3 small :e4 small)
-                         (lambda ()
-                           (pi::make-serializer serial-proto:message-v2)
-                           (pi::make-deserializer serial-proto:message-v2)))
+                         (lambda () (install-optimized-codecs 'serial-proto:message-v2)))
     (run-enum-benchmarks "Large"
                          (make-sparse-enum-holder :single :s23 :unpacked large :packed large)
-                         (lambda ()
-                           (pi::make-serializer sparse-enum-holder)
-                           (pi::make-deserializer sparse-enum-holder)))))
+                         (lambda () (install-optimized-codecs 'sparse-enum-holder)))))
 
 (pi:define-message vector-timing-holder ()
   (int-values :index 1 :type cl-protobufs:int64 :kind :scalar
@@ -581,16 +591,10 @@ LABEL names the benchmark variant. MAKE-OPTIMIZED generates the optimized
       (packed-vector-timing-holder.push-int-values i packed-msg))
     (run-vector-benchmarks "1Elem"
                            one-msg
-                           (lambda ()
-                             (pi::make-serializer vector-timing-holder)
-                             (pi::make-deserializer vector-timing-holder)))
+                           (lambda () (install-optimized-codecs 'vector-timing-holder)))
     (run-vector-benchmarks "64Elem"
                            many-msg
-                           (lambda ()
-                             (pi::make-serializer vector-timing-holder)
-                             (pi::make-deserializer vector-timing-holder)))
+                           (lambda () (install-optimized-codecs 'vector-timing-holder)))
     (run-vector-benchmarks "Packed64Elem"
                            packed-msg
-                           (lambda ()
-                             (pi::make-serializer packed-vector-timing-holder)
-                             (pi::make-deserializer packed-vector-timing-holder)))))
+                           (lambda () (install-optimized-codecs 'packed-vector-timing-holder)))))
