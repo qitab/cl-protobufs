@@ -1413,7 +1413,7 @@ function) then there is no guarantee on the serialize function working properly.
              `(without-redefinition-warnings ()
                 (let ((,stable (tg:make-weak-hash-table :weakness :key :test #'eq)))
                   (defun ,accessor-name (object)
-                    (gethash object ,stable ,default))
+                    (values (gethash object ,stable ,default)))
                   (defun (setf ,accessor-name) (value object)
                     #-ccl (declare (type ,stype value))
                     (setf (gethash object ,stable) value))
