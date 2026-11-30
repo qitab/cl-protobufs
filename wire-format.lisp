@@ -1272,43 +1272,58 @@
 ;;; Skipping elements
 ;;; This is called at the lowest level, so arg types are assumed to be correct
 
-(defun skip-element (buffer index tag)
-  "Skip an element in the buffer at the index of the given wire type.
+(defun skip-element (buffer index tag &optional (limit (length buffer)))
+  "Skip an element in BUFFER at INDEX whose wire type is given by TAG,
+   bounded by LIMIT (clamped to the buffer length).
    Returns the new index in the buffer.
    Watch out, this function turns off all type checking and all array bounds checking."
   (declare #.$optimize-serialization)
   (declare (type (simple-array (unsigned-byte 8) (*)) buffer)
-           (type array-index index)
+           (type array-index index limit)
            (type (unsigned-byte 32) tag))
-  (case (ilogand tag #x7)
-    ((#.$wire-type-varint)
-     (let ((idx index))
-       (loop for byte fixnum = (prog1 (aref buffer idx) (iincf idx))
-             until (i< byte 128))
-       idx))
-    ((#.$wire-type-string)
-     (multiple-value-bind (len idx)
-         (decode-uint32 buffer index)
-       (declare (type (unsigned-byte 32) len)
-                (type fixnum idx))
-       (when (> len (i- (length buffer) idx))
-         (protobuf-error "Skipped field length ~D exceeds remaining buffer length ~D"
-                         len (i- (length buffer) idx)))
-       (i+ idx len)))
-    ((#.$wire-type-32bit)
-     (i+ index 4))
-    ((#.$wire-type-64bit)
-     (i+ index 8))
-    ((#.$wire-type-start-group)
-     (loop (multiple-value-bind (new-tag idx)
-               (decode-uint32 buffer index)
-             (cond ((not (i= (ilogand new-tag #x7) $wire-type-end-group))
-                    ;; If it's not the end of a group, skip the next element
-                    (setq index (skip-element buffer idx new-tag)))
-                   ;; If it's the end of the expected group, we're done
-                   ((i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group))
-                    (return idx))
-                   (t
-                    (assert (i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group)) ()
-                            "Couldn't find a matching end group tag"))))))
-    (t index)))
+  (let* ((buf-len (length buffer))
+         (bound (if (i< limit buf-len) limit buf-len)))
+    (declare (type array-index buf-len bound))
+    (case (ilogand tag #x7)
+      ((#.$wire-type-varint)
+       (let ((idx index))
+         (declare (type array-index idx))
+         (loop repeat 10
+               do (when (i>= idx bound)
+                    (protobuf-error
+                     "Truncated varint while skipping field: reached limit ~D"
+                     bound))
+                  (let ((byte (aref buffer idx)))
+                    (declare (type (unsigned-byte 8) byte))
+                    (iincf idx)
+                    (when (i< byte 128)
+                      (return idx)))
+               finally
+                 (protobuf-error
+                  "Malformed varint exceeds 10 bytes while skipping field"))))
+      ((#.$wire-type-string)
+       (multiple-value-bind (len idx)
+           (decode-uint32 buffer index)
+         (declare (type (unsigned-byte 32) len)
+                  (type fixnum idx))
+         (when (> len (i- bound idx))
+           (protobuf-error "Skipped field length ~D exceeds remaining buffer length ~D"
+                           len (i- bound idx)))
+         (i+ idx len)))
+      ((#.$wire-type-32bit)
+       (i+ index 4))
+      ((#.$wire-type-64bit)
+       (i+ index 8))
+      ((#.$wire-type-start-group)
+       (loop (multiple-value-bind (new-tag idx)
+                 (decode-uint32 buffer index)
+               (cond ((not (i= (ilogand new-tag #x7) $wire-type-end-group))
+                      ;; If it's not the end of a group, skip the next element
+                      (setq index (skip-element buffer idx new-tag bound)))
+                     ;; If it's the end of the expected group, we're done
+                     ((i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group))
+                      (return idx))
+                     (t
+                      (assert (i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group)) ()
+                              "Couldn't find a matching end group tag"))))))
+      (t index))))

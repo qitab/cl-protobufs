@@ -615,6 +615,47 @@ Paramaters:
           (assert-eql 999 val)
           (assert-eql (length bytes) end-idx))))))
 
+(deftest test-skip-element-varint-bounds (wire-format-suite)
+  (let ((varint-tag (pi::make-wire-tag pi::$wire-type-varint 3)))
+    (flet ((make-bytes (&rest octets)
+             (make-array (length octets)
+                         :element-type '(unsigned-byte 8)
+                         :initial-contents octets)))
+      ;; Valid 1-byte and 10-byte varints at exact buffer end
+      (assert-eql 1 (pi::skip-element (make-bytes #x7f) 0 varint-tag))
+      (assert-eql 10 (pi::skip-element
+                      (make-bytes #xff #xff #xff #xff #xff #xff #xff #xff #xff #x01)
+                      0 varint-tag))
+      (assert-eql 10 (pi::skip-element
+                      (make-bytes #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01)
+                      0 varint-tag))
+      ;; Empty remaining buffer (index == (length buffer))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x18) 1 varint-tag))
+      ;; Truncated 1-byte and 9-byte varints at buffer end
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x80) 0 varint-tag))
+      (assert-condition protobuf-error
+          (pi::skip-element
+           (make-bytes #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80)
+           0 varint-tag))
+      ;; Unterminated 10-byte varint at buffer end
+      (assert-condition protobuf-error
+          (pi::skip-element
+           (make-bytes #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80)
+           0 varint-tag))
+      ;; Overlong 11-byte varint inside a larger buffer
+      (assert-condition protobuf-error
+          (pi::skip-element
+           (make-bytes #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01)
+           0 varint-tag))
+      ;; Explicit limit < (length buffer) stops at limit
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x80 #x01) 0 varint-tag 1))
+      ;; Oversized limit > (length buffer) is clamped to (length buffer)
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x80) 0 varint-tag (- array-dimension-limit 2))))))
+
 (deftest test-call-with-each-block (wire-format-suite)
   (flet ((collect-blocks (compact-buf)
            (let ((result (make-array 0 :element-type '(unsigned-byte 8)

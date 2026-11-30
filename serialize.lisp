@@ -653,7 +653,7 @@ Parameters:
         (setq initargs updated-list)
         (if (not cell)
             (progn
-              (setf index (skip-element buffer index tag))
+              (setf index (skip-element buffer index tag limit))
               (push (cons old-index index) skipped-bytes-tuple))
             ;; cell = (#<field> DATA . more) - "more" is the tail of the plist
             ;; CELL now points to the cons where DATA should go.
@@ -1584,9 +1584,9 @@ Parameters:
                     ,@deserializers
                     (otherwise
                      ,(if save-skipped-bytes-p
-                          `(setf ,vidx (skip-element ,vbuf ,vidx tag))
+                          `(setf ,vidx (skip-element ,vbuf ,vidx tag ,vlim))
                           `(progn
-                             (setf ,vidx (skip-element ,vbuf ,vidx tag))
+                             (setf ,vidx (skip-element ,vbuf ,vidx tag ,vlim))
                              (push (cons ,old-index ,vidx) ,skipped-bytes-tuple))))))))))))))
 
 

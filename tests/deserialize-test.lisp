@@ -186,3 +186,65 @@ Parameters
       #+sbcl (progn
                (fmakunbound '(:protobuf :deserialize pb:inner))
                (fmakunbound '(:protobuf :deserialize oversized-test-message))))))
+
+(deftest test-malformed-skipped-varint-error (deserialize-suite)
+  (flet ((make-bytes (&rest octets)
+           (make-array (length octets)
+                       :element-type '(unsigned-byte 8)
+                       :initial-contents octets)))
+    (let ((truncated-after-tag (make-bytes #x18))
+          (truncated-varint (make-bytes #x18 #x80))
+          (overlong-varint
+            (make-bytes #x18 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01))
+          (valid-10-byte-varint
+            (make-bytes #x18 #xff #xff #xff #xff #xff #xff #xff #xff #xff #x01))
+          ;; pb:outer field 2 (simple, pb:inner) with length 2 ending in truncated
+          ;; unknown varint (#x18 #x80), followed by parent field 3 (#x18 #x2a).
+          (truncated-submessage-varint
+            (make-bytes #x12 #x02 #x18 #x80 #x18 #x2a)))
+      (flet ((verify-skipped-v1 ()
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'skipped-bytes-v1 truncated-after-tag))
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'skipped-bytes-v1 truncated-varint))
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'skipped-bytes-v1 overlong-varint))
+               (let* ((msg (proto:deserialize-from-bytes 'skipped-bytes-v1 valid-10-byte-varint))
+                      (skipped (pi::message-%%skipped-bytes msg)))
+                 (assert-equalp valid-10-byte-varint skipped)))
+             (verify-nested-limit ()
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'pb:outer truncated-submessage-varint))))
+        ;; 1. Compiled (direct-struct-p = T), compiled (direct-struct-p = NIL),
+        ;;    and reflective deserializers for skipped-bytes-v1.
+        (unwind-protect
+             (progn
+               (verify-skipped-v1)
+               (eval (pi::generate-deserializer
+                      (proto:find-message-descriptor 'skipped-bytes-v1)
+                      :direct-struct-p nil))
+               (verify-skipped-v1)
+               #-sbcl (setf (get 'skipped-bytes-v1 :deserialize) nil)
+               #+sbcl (fmakunbound '(:protobuf :deserialize skipped-bytes-v1))
+               (verify-skipped-v1))
+          (eval '(pi:make-deserializer skipped-bytes-v1)))
+        ;; 2. Reflective, compiled (direct-struct-p = T), and compiled
+        ;;    (direct-struct-p = NIL) deserializers for nested pb:outer / pb:inner.
+        (unwind-protect
+             (progn
+               (verify-nested-limit)
+               (eval '(pi:make-deserializer pb:inner))
+               (eval '(pi:make-deserializer pb:outer))
+               (verify-nested-limit)
+               (eval (pi::generate-deserializer
+                      (proto:find-message-descriptor 'pb:inner)
+                      :direct-struct-p nil))
+               (eval (pi::generate-deserializer
+                      (proto:find-message-descriptor 'pb:outer)
+                      :direct-struct-p nil))
+               (verify-nested-limit))
+          #-sbcl (setf (get 'pb:inner :deserialize) nil
+                       (get 'pb:outer :deserialize) nil)
+          #+sbcl (progn
+                   (fmakunbound '(:protobuf :deserialize pb:inner))
+                   (fmakunbound '(:protobuf :deserialize pb:outer))))))))
