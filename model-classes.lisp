@@ -57,7 +57,7 @@ Parameters:
 (defstruct (abstract-descriptor (:constructor nil))
   "Base struct of all protobuf descriptor structs, which describe the contents of .proto files.")
 
-(defstruct enum-value-descriptor
+(defstruct (enum-value-descriptor (:include abstract-descriptor))
   "The model class that represents a protobuf enum key/value pair."
   ;; The keyword symbol corresponding to the enum value key.
   ;; Note that the API uses "keyword-to-int" and "int-to-keyword".
@@ -65,9 +65,6 @@ Parameters:
   (name nil :type keyword)
   (value nil :type sfixed32)
   (json-name nil :type (or null string)))
-
-(defmethod make-load-form ((desc enum-value-descriptor) &optional environment)
-  (make-load-form-saving-slots desc :environment environment))
 
 (declaim (inline proto-type proto-index))
 
@@ -96,9 +93,6 @@ Parameters:
   ;; The name and integer value of each enum element.
   (values nil :type (list-of enum-value-descriptor)))
 
-
-(defmethod make-load-form ((e enum-descriptor) &optional environment)
-  (make-load-form-saving-slots e :environment environment))
 
 (defvar *enum-descriptors* (make-hash-table :test 'eq)
   "Maps enum names (symbols) to enum-descriptor instances.")
@@ -164,15 +158,6 @@ Parameters:
    :imports (or imports ())
    :exported-symbols (or exported-symbols ())))
 
-(defmethod make-load-form ((file-desc file-descriptor) &optional environment)
-  (let ((class (proto-class file-desc)))
-    (multiple-value-bind (constructor initializer)
-        (make-load-form-saving-slots file-desc :environment environment)
-      (values `(or (gethash ',class *file-descriptors*) ,constructor)
-              `(unless (gethash ',class *file-descriptors*)
-                 (record-file-descriptor ,file-desc :symbol ',class)
-                 ,initializer)))))
-
 (defun record-file-descriptor (descriptor &key symbol)
   "Record DESCRIPTOR in the global schema hash table under the key SYMBOL.
    The generated code also stores the schema in this hash table using the
@@ -214,7 +199,7 @@ message-descriptor.")
       (when error-p
         (protobuf-error "~S does not name a protobuf message type" qualified-name))))
 
-(defstruct (map-descriptor (:conc-name proto-))
+(defstruct (map-descriptor (:include abstract-descriptor) (:conc-name proto-))
   "Describes a protobuf map."
   ;; The Lisp type of the key.
   (key-type nil)
@@ -226,9 +211,6 @@ message-descriptor.")
 (defun-inline map-key-type   (desc) (proto-key-type desc))
 (defun-inline map-value-type (desc) (proto-value-type desc))
 (defun-inline map-value-kind   (desc) (proto-value-kind desc))
-
-(defmethod make-load-form ((m map-descriptor) &optional environment)
-  (make-load-form-saving-slots m :environment environment))
 
 (defvar *map-descriptors* (make-hash-table :test 'eq)
   "Maps map names (symbols) to map-descriptor instances.")
@@ -259,9 +241,6 @@ Parameters:
   TYPE: Option type.
   OPTION-TYPE: Option type alias."
   (%make-option-descriptor :name name :value value :option-type option-type))
-
-(defmethod make-load-form ((o option-descriptor) &optional environment)
-  (make-load-form-saving-slots o :environment environment))
 
 (defmethod print-object ((o option-descriptor) stream)
   (if *print-escape*
@@ -364,9 +343,6 @@ Parameters:
    :extended-fields (or extended-fields ())
    :extensions (or extensions ())
    :message-type message-type))
-
-(defmethod make-load-form ((msg-desc message-descriptor) &optional environment)
-  (make-load-form-saving-slots msg-desc :environment environment))
 
 (defmethod print-object ((msg-desc message-descriptor) stream)
   (if *print-escape*
@@ -497,9 +473,6 @@ Parameters:
      :bool-index bool-index
      :field-presence field-presence)))
 
-(defmethod make-load-form ((f field-descriptor) &optional environment)
-  (make-load-form-saving-slots f :environment environment))
-
 (defmethod print-object ((f field-descriptor) stream)
   (if *print-escape*
       (print-unreadable-object (f stream :type t :identity t)
@@ -536,17 +509,6 @@ Parameters:
 
 ;;; TODO(cgay): this is unused. Were there plans for it?
 (defvar *extension-descriptors* nil "Extension descriptors.")
-
-(defmethod make-load-form ((e extension-descriptor) &optional environment)
-  (declare (ignore environment))
-  (let ((from (proto-extension-from e))
-        (to (proto-extension-to e)))
-    `(or (cdr (assoc '(,from . ,to) *extension-descriptors* :test #'equal))
-         (let ((obj (make-extension-descriptor
-                     ,@(and from `(:from ,from))
-                     ,@(and to `(:to ,to)))))
-           (push (cons '(,from . ,to) obj) *extension-descriptors*)
-           obj))))
 
 (defmethod print-object ((e extension-descriptor) stream)
   (print-unreadable-object (e stream :type t :identity t)
@@ -589,9 +551,6 @@ Parameters:
    :options (or options ())
    :methods (or methods ())
    :source-location (if source-location-p source-location location)))
-
-(defmethod make-load-form ((s service-descriptor) &optional environment)
-  (make-load-form-saving-slots s :environment environment))
 
 (defmethod print-object ((s service-descriptor) stream)
   (if *print-escape*
@@ -724,9 +683,6 @@ Parameters:
          (method-descriptor (setf (proto-method-index ,gdesc) ,gval))
          (enum-value-descriptor (setf (enum-value-descriptor-value ,gdesc) ,gval))))))
 
-(defmethod make-load-form ((m method-descriptor) &optional environment)
-  (make-load-form-saving-slots m :environment environment))
-
 (defmethod print-object ((m method-descriptor) stream)
   (if *print-escape*
     (print-unreadable-object (m stream :type t :identity t)
@@ -754,7 +710,7 @@ Parameters:
   ;; the oneof. If a number, say N, then the N-th field in the oneof is set.
   (set-field nil :type (or null (unsigned-byte 32))))
 
-(defstruct oneof-descriptor
+(defstruct (oneof-descriptor (:include abstract-descriptor))
   "Describes a oneof"
   ;; Indicates whether the oneof is synthetic. A synthetic oneof is a oneof
   ;; created by protoc in order to create has-* functions for proto3 optional
@@ -767,9 +723,6 @@ Parameters:
   (external-name nil :type symbol)
   ;; The external name, but with '%' prepended.
   (internal-name nil :type symbol))
-
-(defmethod make-load-form ((o oneof-descriptor) &optional environment)
-  (make-load-form-saving-slots o :environment environment))
 
 (defun %find-field-descriptor (desc internal-field-name)
   "Like find-field-descriptor, but looks in DESC for INTERNAL-FIELD-NAME
@@ -829,3 +782,23 @@ Parameters:
     (if (and parent-qual-name (string/= parent-qual-name ""))
         (strcat parent-qual-name "." name)
         name)))
+
+(defmethod make-load-form ((desc abstract-descriptor) &optional environment)
+  (if (extension-descriptor-p desc)
+      (let ((from (proto-extension-from desc))
+            (to (proto-extension-to desc)))
+        `(or (cdr (assoc '(,from . ,to) *extension-descriptors* :test #'equal))
+             (let ((obj (make-extension-descriptor
+                         ,@(and from `(:from ,from))
+                         ,@(and to `(:to ,to)))))
+               (push (cons '(,from . ,to) obj) *extension-descriptors*)
+               obj)))
+      (multiple-value-bind (constructor initializer)
+          (make-load-form-saving-slots desc :environment environment)
+        (if (file-descriptor-p desc)
+            (let ((class (proto-class desc)))
+              (values `(or (gethash ',class *file-descriptors*) ,constructor)
+                      `(unless (gethash ',class *file-descriptors*)
+                         (record-file-descriptor ,desc :symbol ',class)
+                         ,initializer)))
+            (values constructor initializer)))))
