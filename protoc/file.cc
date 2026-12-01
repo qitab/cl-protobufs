@@ -199,12 +199,35 @@ void FileGenerator::GenerateSource(io::Printer* printer) {
       messages_[i]->Generate(printer);
       messages_[i]->AddExports(&exports);
     }
+
+    bool has_nested_extensions = false;
+    for (int i = 0; i < file_->message_type_count(); ++i) {
+      if (messages_[i]->HasEmittableExtensions()) {
+        has_nested_extensions = true;
+        break;
+      }
+    }
+    if (has_nested_extensions) {
+      printer->Print("\n\n;;; Nested extensions");
+      for (int i = 0; i < file_->message_type_count(); ++i) {
+        messages_[i]->GenerateExtensions(printer);
+      }
+    }
   }
 
-  if (file_->extension_count() > 0) {
+  bool has_top_level_extensions = false;
+  for (int i = 0; i < file_->extension_count(); ++i) {
+    if (!IsMessageSetExtension(file_->extension(i))) {
+      has_top_level_extensions = true;
+      break;
+    }
+  }
+  if (has_top_level_extensions) {
     printer->Print("\n\n;;; Top-Level extensions");
     for (int i = 0; i < file_->extension_count(); ++i) {
-      GenerateExtension(printer, file_->extension(i), file_);
+      if (!IsMessageSetExtension(file_->extension(i))) {
+        GenerateExtension(printer, file_->extension(i), file_);
+      }
     }
   }
 

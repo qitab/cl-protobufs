@@ -28,6 +28,14 @@ class MessageGenerator {
   // Generate the Lisp source code for the message and nested types.
   void Generate(io::Printer* printer);
 
+  // Returns true if this message or any nested message defines at least one
+  // extension that will be emitted (i.e. not a MessageSet extension).
+  bool HasEmittableExtensions() const;
+
+  // Generate the Lisp source code for extensions nested in this message and
+  // its nested messages.
+  void GenerateExtensions(io::Printer* printer);
+
   // Add symbols to be exported.
   void AddExports(std::vector<std::string>* exports);
 

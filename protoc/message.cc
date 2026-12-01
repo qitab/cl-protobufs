@@ -130,15 +130,8 @@ void MessageGenerator::GenerateSource(io::Printer* printer,
     }
   }  // Done with fields
 
-  if (descriptor_->extension_count() > 0) {
-    printer->Print("\n;; Extensions");
-    for (int i = 0; i < descriptor_->extension_count(); ++i) {
-      GenerateExtension(
-          printer, descriptor_->extension(i), descriptor_->file());
-    }
-  }
-
-  if (descriptor_->extension_range_count() > 0) {
+  if (descriptor_->extension_range_count() > 0 &&
+      !descriptor_->options().message_set_wire_format()) {
     printer->Print("\n;; Extension ranges");
     for (int i = 0; i < descriptor_->extension_range_count(); ++i) {
       const Descriptor::ExtensionRange* range = descriptor_->extension_range(i);
@@ -158,6 +151,38 @@ void MessageGenerator::GenerateSource(io::Printer* printer,
   printer->Outdent();
 }
 
+bool MessageGenerator::HasEmittableExtensions() const {
+  if (descriptor_->options().map_entry()) {
+    return false;
+  }
+  for (int i = 0; i < descriptor_->extension_count(); ++i) {
+    if (!IsMessageSetExtension(descriptor_->extension(i))) {
+      return true;
+    }
+  }
+  for (int n = 0; n < descriptor_->nested_type_count(); ++n) {
+    if (nested_[n]->HasEmittableExtensions()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MessageGenerator::GenerateExtensions(io::Printer* printer) {
+  if (descriptor_->options().map_entry()) {
+    return;
+  }
+  for (int n = 0; n < descriptor_->nested_type_count(); ++n) {
+    nested_[n]->GenerateExtensions(printer);
+  }
+  for (int i = 0; i < descriptor_->extension_count(); ++i) {
+    if (!IsMessageSetExtension(descriptor_->extension(i))) {
+      GenerateExtension(
+          printer, descriptor_->extension(i), descriptor_->file());
+    }
+  }
+}
+
 void MessageGenerator::AddExports(std::vector<std::string>* exports) {
   for (int n = 0; n < descriptor_->nested_type_count(); ++n) {
     nested_[n]->AddExports(exports);
@@ -170,7 +195,9 @@ void MessageGenerator::AddExports(std::vector<std::string>* exports) {
     exports->push_back(FieldLispName(descriptor_->field(i)));
   }
   for (int i = 0; i < descriptor_->extension_count(); ++i) {
-    exports->push_back(FieldLispName(descriptor_->extension(i)));
+    if (!IsMessageSetExtension(descriptor_->extension(i))) {
+      exports->push_back(FieldLispName(descriptor_->extension(i)));
+    }
   }
 }
 

@@ -1,5 +1,22 @@
 # cl-protobufs Release Notes
 
+## Unreleased
+
+*   **Breaking change**: Nested protobuf extensions are now qualified with
+    their enclosing message name (`<enclosing-message>.<field-name>`), matching
+    the naming convention for nested messages and enums. Top-level extensions
+    are unchanged. This prevents symbol and accessor collisions when multiple
+    messages in the same package define nested extensions with the same field
+    name.
+*   `define-extend` now merges extension field descriptors into the live
+    message descriptor at runtime rather than overwriting it with a
+    compile-time snapshot, preserving all extensions when independently
+    compiled `.proto` files extend the same base message.
+*   `protoc-gen-cl-pb` now skips generating `define-extend` forms, exports, and
+    extension ranges for unimplemented `message_set_wire_format = true`
+    extensions while continuing to generate the MessageSet message struct
+    itself.
+
 ## Version 3.1
 
 *   Change the name of the Lisp `protoc` plugin from `protoc-gen-lisp`

@@ -77,7 +77,7 @@ Parameters:
           'cl-protobufs.protobuf-package-unittest2:message-in-other-package
           (proto-output-type beep))
       (assert-equal
-          'cl-protobufs.protobuf-package-unittest1::%baa
+          'cl-protobufs.protobuf-package-unittest1::%message-with-cross-package-extension.baa
           (proto-internal-field-name baa))))
 
   (let* ((orig1 (make-message-with-cross-package-reference))
@@ -98,7 +98,7 @@ Parameters:
 
     ;; set for orif2
     (setf (boo orig2) extended2
-          (baa extended2) 456
+          (message-with-cross-package-extension.baa extended2) 456
           (cl-protobufs.protobuf-package-unittest2:foo extended2) 123)
 
 
@@ -115,7 +115,7 @@ Parameters:
       (assert-true (typep (boo new2)
                           'cl-protobufs.protobuf-package-unittest2:message-in-other-package))
       (assert-equal 123 (cl-protobufs.protobuf-package-unittest2:foo (boo new2)))
-      (assert-equal 456 (baa (boo new2))))))
+      (assert-equal 456 (message-with-cross-package-extension.baa (boo new2))))))
 
 (deftest forward-reference-test (reference-suite)
   (flet ((find-by-name (name proto-objects)

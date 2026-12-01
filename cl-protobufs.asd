@@ -193,6 +193,8 @@ and functionality for working with them."
     :components ((:protobuf-source-file "extend-base")
                  (:protobuf-source-file "extend"
                   :depends-on ("extend-base"))
+                 (:protobuf-source-file "extend-other"
+                  :depends-on ("extend-base"))
                  (:file "extend-test")))
 
    (:module "case-preservation-test"

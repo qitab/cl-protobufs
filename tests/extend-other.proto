@@ -1,0 +1,28 @@
+// Copyright 2026 Google LLC
+//
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+// The nested extension below deliberately reuses the legacy-style name foo_127
+// from extend.proto to test same-name nested extensions.
+// LINT: LEGACY_NAMES
+
+syntax = "proto2";
+
+import "extend-base.proto"; // Test proto
+
+package extend_test;
+
+// Top-level extension on extend_base.Foo compiled independently of extend.proto.
+extend extend_base.Foo {
+  optional int32 other_ext = 150 [default = 99];
+}
+
+// Nested extension in the same Lisp package (extend_test) reusing the
+// unqualified field name `foo_127` from Bar.foo_127 in extend.proto.
+message OtherScope {
+  extend extend_base.Foo {
+    optional string foo_127 = 151 [default = "other"];
+  }
+}

@@ -7,6 +7,7 @@
 #include "field.h"
 
 #include <map>
+#include <string>
 
 #include <absl/log/absl_log.h>
 #include <absl/strings/str_cat.h>
@@ -219,16 +220,27 @@ const std::string FieldLispDefault(const FieldDescriptor* field) {
 }
 }  // namespace
 
-const std::string FieldLispName(const FieldDescriptor* field) {
+bool IsMessageSetExtension(const FieldDescriptor* extension) {
+  return extension->is_extension() &&
+         extension->containing_type() != nullptr &&
+         extension->containing_type()->options().message_set_wire_format();
+}
+
+std::string FieldLispName(const FieldDescriptor* field) {
+  std::string name;
   if (field->type() == FieldDescriptor::TYPE_GROUP &&
       internal::cpp::IsGroupLike(*field)) {
     // For groups the field name and message name are derived from the same
     // string. For "group FooBar {" the field name is "foobar" so we use the
     // message name instead, to get the correct hyphenation.
-    return ToLispName(field->message_type()->name());
+    name = ToLispName(field->message_type()->name());
   } else {
-    return ToLispName(field->name());
+    name = ToLispName(field->name());
   }
+  if (field->is_extension() && field->extension_scope() != nullptr) {
+    return absl::StrCat(MessageLispName(field->extension_scope()), ".", name);
+  }
+  return name;
 }
 
 void GenerateField(io::Printer* printer, const FieldDescriptor* field) {
@@ -277,6 +289,9 @@ void GenerateField(io::Printer* printer, const FieldDescriptor* field) {
 void GenerateExtension(io::Printer* printer,
                        const FieldDescriptor* extension,
                        const FileDescriptor* file) {
+  if (IsMessageSetExtension(extension)) {
+    return;
+  }
   printer->Print(
       "\n(pi:define-extend $name$ ()",
       "name", QualifiedMessageLispName(extension->containing_type(), file));

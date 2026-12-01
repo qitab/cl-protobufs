@@ -49,3 +49,59 @@ message Quux {
     optional Quux ext = 327;
   }
 }
+
+// Same-file colliding nested extension names in the same package.
+message ScopeA {
+  extend Foo {
+    optional int32 shared_ext = 240 [default = 42];
+  }
+}
+
+message ScopeB {
+  extend Foo {
+    optional string shared_ext = 241 [default = "hello"];
+  }
+}
+
+// Forward-referenced and self-extending nested extensions.
+message ForwardExtender {
+  extend ForwardTarget {
+    optional int32 forward_ext = 401 [default = 7];
+  }
+}
+
+message ForwardTarget {
+  extensions 400 to 499;
+  extend ForwardTarget {
+    optional string self_ext = 402 [default = "self"];
+  }
+}
+
+// MessageSet wire format is unimplemented; extensions targeting it should be
+// skipped (including field numbers > 2^29 - 1), while the MessageSet message
+// itself is still generated.
+message TestMessageSet {
+  option message_set_wire_format = true;
+  extensions 4 to 524999999;
+  extensions 536870912 to max [
+    declaration = {
+      number: 2147475065
+      full_name: ".extend_test.MessageSetItemB.message_set_extension"
+      type: ".extend_test.MessageSetItemB"
+    }
+  ];
+}
+
+message MessageSetItemA {
+  extend TestMessageSet {
+    optional MessageSetItemA message_set_extension = 1000;
+  }
+  optional int32 value = 1;
+}
+
+message MessageSetItemB {
+  extend TestMessageSet {
+    optional MessageSetItemB message_set_extension = 2147475065;
+  }
+  optional string label = 1;
+}

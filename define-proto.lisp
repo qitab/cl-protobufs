@@ -1294,16 +1294,22 @@ function) then there is no guarantee on the serialize function working properly.
                       ;; The typedef needs to be first in forms otherwise ccl warns.
                       ;; We'll collect them separately and splice them in first.
                       (type-forms collect-type-form)
+                      ;; Defer any hand-written nested define-extend forms until
+                      ;; after this message's extension ranges, defstruct, and
+                      ;; descriptor registration are complete.
+                      (extend-forms collect-extend-form)
                       (lazy-fields collect-lazy-field)
                       (non-lazy-fields collect-non-lazy-field)
                       (oneofs collect-oneof))
       (dolist (field fields)
         (case (car field)
-          ((define-message define-extend define-enum)
+          ((define-message define-enum)
            (let ((result (macroexpand-1 field env)))
              (assert (eq (car result) 'progn) ()
                      "The macroexpansion for ~S failed" field)
              (map () #'collect-type-form (cdr result))))
+          ((define-extend)
+           (collect-extend-form field))
           ((define-map)
            (multiple-value-bind (definer extra-field extra-slot)
                (process-map field msg-desc)
@@ -1362,7 +1368,85 @@ function) then there is no guarantee on the serialize function working properly.
        (make-structure-class-forms type slots non-lazy-fields lazy-fields oneofs))
       ;; Register it by the full symbol name.
       (collect-form `(record-protobuf-object ',type ,msg-desc :message))
+      ;; Expand any nested define-extend forms now that msg-desc has its
+      ;; extension ranges and registration form in place.
+      (dolist (ext-field extend-forms)
+        (let ((result (macroexpand-1 ext-field env)))
+          (assert (eq (car result) 'progn) ()
+                  "The macroexpansion for ~S failed" ext-field)
+          (map () #'collect-form (cdr result))))
       `(progn ,@type-forms ,@forms))))
+
+(defun record-extension-fields (type new-fields &optional options)
+  "Merge NEW-FIELDS (a list of extension field-descriptor structs) into the
+   live message-descriptor for TYPE in *MESSAGES*, recording a fresh
+   message-descriptor with :FIELD-VECT NIL so cached field maps are invalidated.
+   Existing extension entries matching by field number or external field name
+   are replaced non-destructively so reloading an extension file is idempotent.
+   If OPTIONS is non-nil, its option-descriptors are merged into the descriptor."
+  (let* ((message (find-message-descriptor type :error-p t))
+         (fields (copy-list (proto-fields message)))
+         (extended-fields (copy-list (proto-extended-fields message))))
+    (assert (eq type (proto-class message)) ()
+            "The type ~S doesn't match the type of the message being extended ~S"
+            type message)
+    (dolist (field new-fields)
+      (let ((idx (proto-index field))
+            (ext-name (proto-external-field-name field)))
+        (assert (index-within-extensions-p idx message) ()
+                "The index ~D is not in range for extending ~S"
+                idx (proto-class message))
+        (let ((existing-by-index (find idx fields :key #'proto-index)))
+          (when existing-by-index
+            (assert (eq (proto-kind existing-by-index) :extends) ()
+                    "Extension ~S (index ~D) collides with non-extension field ~S on ~S"
+                    ext-name idx (proto-external-field-name existing-by-index) type)))
+        (flet ((matches-p (existing)
+                 (or (eql (proto-index existing) idx)
+                     (and (eq (proto-kind existing) :extends)
+                          (eq (proto-external-field-name existing) ext-name)))))
+          (let ((existing (find-if #'matches-p fields)))
+            (if existing
+                (progn
+                  (assert (eq (proto-kind existing) :extends) ()
+                          "Extension ~S (index ~D) collides with non-extension field ~S on ~S"
+                          ext-name idx (proto-external-field-name existing) type)
+                  (setf fields (substitute field existing fields :count 1))
+                  (setf fields (remove-if (lambda (f)
+                                            (and (not (eq f field)) (matches-p f)))
+                                          fields)))
+                (setf fields (append fields (list field)))))
+          (let ((existing-ext (find-if #'matches-p extended-fields)))
+            (if existing-ext
+                (progn
+                  (setf extended-fields (substitute field existing-ext extended-fields :count 1))
+                  (setf extended-fields (remove-if (lambda (f)
+                                                     (and (not (eq f field)) (matches-p f)))
+                                                   extended-fields)))
+                (setf extended-fields (append extended-fields (list field))))))))
+    (let* ((merged-options
+            (remove-options
+             (if options
+                 (append (remove-if (lambda (opt)
+                                      (find (proto-name opt) options
+                                            :key #'proto-name :test #'option-name=))
+                                    (proto-options message))
+                         (copy-list options))
+                 (copy-list (proto-options message)))
+             "default" "packed"))
+           (updated (make-message-descriptor
+                     :class (proto-class message)
+                     :name (proto-name message)
+                     :qualified-name (proto-qualified-name message)
+                     :fields fields
+                     :oneofs (copy-list (proto-oneofs message))
+                     :field-vect nil
+                     :extensions (copy-list (proto-extensions message))
+                     :extended-fields extended-fields
+                     :options merged-options
+                     :message-type :extends)))
+      (record-protobuf-object type updated :message)
+      updated)))
 
 #+sbcl
 (progn (sb-ext:define-load-time-global *extension-fields*
@@ -1494,26 +1578,14 @@ Also define ACCESSOR-NAME as a function and (SETF ACCESSOR-NAME) using TYPE-CHEC
   (let* ((name (or name (class-name->proto type)))
          (options (loop for (key val) on options by #'cddr
                         collect (make-option (if (symbolp key) (slot-name->proto key) key) val)))
-         (message (find-message-descriptor type)) ; should pass :error-p t here instead
-         (extends (and message
-                       (make-message-descriptor
-                        :class  (proto-class message)
-                        :name   (proto-name message)
-                        :qualified-name (proto-qualified-name message)
-                        :fields   (copy-list (proto-fields message))
-                        :oneofs   (copy-list (proto-oneofs message))
-                        :extensions (copy-list (proto-extensions message))
-                        :extended-fields (copy-list (proto-extended-fields message))
-                        :options  (remove-options
-                                   (or options (copy-list (proto-options message)))
-                                   "default" "packed")
-                        :message-type :extends)))) ; this message is an extension
+         (message (find-message-descriptor type))) ; should pass :error-p t here instead
     (assert message ()
             "There is no message named ~A to extend" name)
     (assert (eq type (proto-class message)) ()
             "The type ~S doesn't match the type of the message being extended ~S"
             type message)
-    (with-collectors ((forms collect-form))
+    (with-collectors ((forms collect-form)
+                      (new-fields collect-new-field))
       (loop for field in fields
             with new-slot = nil
             with new-field = nil
@@ -1522,7 +1594,7 @@ Also define ACCESSOR-NAME as a function and (SETF ACCESSOR-NAME) using TYPE-CHEC
                              '(define-enum define-message define-extend define-extension)))
                 () "The body of ~S can only contain field and group definitions" 'define-extend)
         (multiple-value-bind (field-desc slot idx)
-            (process-field field :parent-desc extends)
+            (process-field field :parent-desc message)
           (assert (index-within-extensions-p idx message) ()
                   "The index ~D is not in range for extending ~S"
                   idx (proto-class message))
@@ -1557,10 +1629,9 @@ Also define ACCESSOR-NAME as a function and (SETF ACCESSOR-NAME) using TYPE-CHEC
                   ,reader ,accessor-name)))
             (collect-form `(export-file-symbols '(,fname ,accessor-name)))))
         (setf (proto-kind new-field) :extends)
-        (appendf (proto-fields extends) (list new-field))
-        (appendf (proto-extended-fields extends) (list new-field)))
-      (record-protobuf-object type extends :message)
-      (collect-form `(record-protobuf-object ',type ,extends :message))
+        (collect-new-field new-field))
+      (record-extension-fields type new-fields options)
+      (collect-form `(record-extension-fields ',type ',new-fields ',options))
       `(progn ,@forms))))
 
 (defun index-within-extensions-p (index message)

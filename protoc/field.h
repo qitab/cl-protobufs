@@ -17,8 +17,13 @@ namespace google {
 namespace protobuf {
 namespace cl_protobufs {
 
-// Returns the short Lisp slot name for a message field.
-const std::string FieldLispName(const FieldDescriptor* field);
+// Returns true if `extension` extends a message with
+// `option message_set_wire_format = true`.
+bool IsMessageSetExtension(const FieldDescriptor* extension);
+
+// Returns the short Lisp slot name for a message field, or the enclosing
+// message-qualified name for a nested extension.
+std::string FieldLispName(const FieldDescriptor* field);
 
 void GenerateField(io::Printer* printer, const FieldDescriptor* field);
 
