@@ -109,9 +109,11 @@
   (declare (buffer buffer))
   (if (and (message-p msg)
            (message-%%skipped-bytes msg))
-      (let ((skipped-bytes (message-%%skipped-bytes msg)))
-        (buffer-ensure-space buffer (length skipped-bytes))
-        (fast-octets-out buffer skipped-bytes))
+      (let* ((skipped-bytes (message-%%skipped-bytes msg))
+             (len (length skipped-bytes)))
+        (buffer-ensure-space buffer len)
+        (fast-octets-out buffer skipped-bytes)
+        len)
       0))
 
 ;; The default function uses metadata from the message descriptor.
