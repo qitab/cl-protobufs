@@ -24,13 +24,20 @@ namespace cl_protobufs {
 
 class FileGenerator {
  public:
-  explicit FileGenerator(const FileDescriptor* file);
+  // If `strip_nonfunctional_codegen` is true, omits parts of the generated
+  // code that differ between equivalent proto2/proto3 and Editions files, as
+  // requested by the `experimental_strip_nonfunctional_codegen` parameter.
+  // The result is only meant for comparing generated code, e.g. by the
+  // Protobuf Editions migration tooling.
+  explicit FileGenerator(const FileDescriptor* file,
+                         bool strip_nonfunctional_codegen = false);
   ~FileGenerator();
 
   void GenerateSource(io::Printer* printer);
 
  private:
   const FileDescriptor* file_;
+  const bool strip_nonfunctional_codegen_;
   FileDescriptorProto file_proto_;
   std::string lisp_package_name_;
   std::string schema_name_;

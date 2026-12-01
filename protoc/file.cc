@@ -21,6 +21,7 @@
 #include "message.h"
 #include "names.h"
 #include "service.h"
+#include <google/protobuf/compiler/code_generator.h>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/io/printer.h>
 
@@ -49,8 +50,10 @@ void CollectPublicDependencies(
 
 // ===================================================================
 
-FileGenerator::FileGenerator(const FileDescriptor* file) :
+FileGenerator::FileGenerator(const FileDescriptor* file,
+                             bool strip_nonfunctional_codegen) :
     file_(file),
+    strip_nonfunctional_codegen_(strip_nonfunctional_codegen),
     lisp_package_name_(FileLispPackage(file)),
     schema_name_(GetSchemaName(file->name())),
     enums_(file->enum_type_count()),
@@ -143,7 +146,9 @@ void FileGenerator::GenerateSource(io::Printer* printer) {
   // Schema options.
   printer->Indent();
   const char* sep = "";
-  if (file_proto_.has_syntax()) {
+  // The syntax and edition are a visible (but non-functional) deviation between
+  // Editions and legacy syntax.
+  if (!strip_nonfunctional_codegen_ && file_proto_.has_syntax()) {
     printer->Print(sep);
     sep = "\n ";
     printer->Print(":syntax :$syntax$\n", "syntax", file_proto_.syntax());
@@ -152,12 +157,23 @@ void FileGenerator::GenerateSource(io::Printer* printer) {
     printer->Print(sep); sep = "\n ";
     printer->Print(":package \"$pck$\"", "pck", file_proto_.package());
   }
-  if (file_->dependency_count() > 0) {
+  std::vector<const FileDescriptor*> imports;
+  for (int i = 0; i < file_->dependency_count(); ++i) {
+    const FileDescriptor* dep = file_->dependency(i);
+    // Skip feature imports, which are a visible (but non-functional) deviation
+    // between Editions and legacy syntax.
+    if (strip_nonfunctional_codegen_ &&
+        compiler::IsKnownFeatureProto(dep->name())) {
+      continue;
+    }
+    imports.push_back(dep);
+  }
+  if (!imports.empty()) {
     printer->Print(sep);
     printer->Print(":import '("); sep = "";
-    for (int i = 0; i < file_->dependency_count(); ++i) {
+    for (const FileDescriptor* dep : imports) {
       printer->Print(sep); sep = "\n          ";
-      printer->Print("\"$import$\"", "import", file_->dependency(i)->name());
+      printer->Print("\"$import$\"", "import", dep->name());
     }
     printer->Print(")"); sep = "\n ";
   }

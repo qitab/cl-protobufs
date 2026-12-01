@@ -24,7 +24,7 @@ LispGenerator::LispGenerator() {}
 LispGenerator::~LispGenerator() {}
 
 bool ParseParameter(const std::string& parameter, std::string* outfile_name,
-                    bool* annotate) {
+                    bool* annotate, bool* strip_nonfunctional_codegen) {
   std::vector<std::pair<std::string, std::string>> options;
   compiler::ParseGeneratorParameter(parameter, &options);
 
@@ -33,6 +33,8 @@ bool ParseParameter(const std::string& parameter, std::string* outfile_name,
       *outfile_name = option.second;
     } else if (option.first == "annotate-code") {
       *annotate = true;
+    } else if (option.first == "experimental_strip_nonfunctional_codegen") {
+      *strip_nonfunctional_codegen = true;
     }
   }
 
@@ -45,8 +47,10 @@ bool LispGenerator::Generate(const FileDescriptor* file,
                              std::string* error) const {
   std::string file_name;
   bool annotate = false;
+  bool strip_nonfunctional_codegen = false;
 
-  ParseParameter(parameter, &file_name, &annotate);
+  ParseParameter(parameter, &file_name, &annotate,
+                 &strip_nonfunctional_codegen);
 
   GeneratedCodeInfo annotations;
   io::AnnotationProtoCollector<GeneratedCodeInfo> ac(&annotations);
@@ -54,7 +58,7 @@ bool LispGenerator::Generate(const FileDescriptor* file,
       output_directory->Open(file_name));
   io::Printer printer(output.get(), '$', annotate ? &ac : nullptr);
 
-  FileGenerator file_generator(file);
+  FileGenerator file_generator(file, strip_nonfunctional_codegen);
   file_generator.GenerateSource(&printer);
 
   if (annotate) {
@@ -96,8 +100,10 @@ bool LispGenerator::GenerateAll(const std::vector<const FileDescriptor*>& files,
 
   std::string file_name;
   bool annotate = false;
+  bool strip_nonfunctional_codegen = false;
 
-  ParseParameter(parameter, &file_name, &annotate);
+  ParseParameter(parameter, &file_name, &annotate,
+                 &strip_nonfunctional_codegen);
 
   // Single file output.
   // The name of the file is passed in the parameter.
@@ -109,7 +115,7 @@ bool LispGenerator::GenerateAll(const std::vector<const FileDescriptor*>& files,
 
   if (files.size() == 1) {
     // Most common case.
-    FileGenerator file_generator(files[0]);
+    FileGenerator file_generator(files[0], strip_nonfunctional_codegen);
     file_generator.GenerateSource(&printer);
   } else {
     // Sort the FileDescriptors based on the dependencies between them, so that
@@ -125,7 +131,7 @@ bool LispGenerator::GenerateAll(const std::vector<const FileDescriptor*>& files,
       AccumulateSortedFiles(file, all_files, visited_files, sorted_files);
     }
     for (const FileDescriptor* file : sorted_files) {
-      FileGenerator file_generator(file);
+      FileGenerator file_generator(file, strip_nonfunctional_codegen);
       file_generator.GenerateSource(&printer);
     }
   }
