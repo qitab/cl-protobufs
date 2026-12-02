@@ -707,6 +707,38 @@ Paramaters:
         (assert-eql (length at-default)
                     (pi::skip-element at-default 2 start-group-tag))))))
 
+(deftest test-skip-element-bounded-uint32 (wire-format-suite)
+  (let ((start-group-tag (pi::make-wire-tag pi::$wire-type-start-group 100))
+        (string-tag (pi::make-wire-tag pi::$wire-type-string 2)))
+    (flet ((make-bytes (&rest octets)
+             (make-array (length octets)
+                         :element-type '(unsigned-byte 8)
+                         :initial-contents octets)))
+      ;; Truncated multi-byte tag at buffer end inside an unclosed group
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #xA3 #x06 #x80) 2 start-group-tag))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #xA3 #x06 #xA4) 2 start-group-tag))
+      ;; Truncated tag at limit < (length buffer) must not read matching end-group past limit
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #xA3 #x06 #xA4 #x06) 2 start-group-tag 3))
+      ;; Overlong (>10-byte) tag inside a group
+      (assert-condition protobuf-error
+          (pi::skip-element
+           (make-bytes #xA3 #x06 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01)
+           2 start-group-tag))
+      ;; Truncated, empty, and overlong length varints for wire-type-string
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x12) 1 string-tag))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x12 #x80) 1 string-tag))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes #x12 #x80 #x00) 1 string-tag 2))
+      (assert-condition protobuf-error
+          (pi::skip-element
+           (make-bytes #x12 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01)
+           1 string-tag)))))
+
 (deftest test-call-with-each-block (wire-format-suite)
   (flet ((collect-blocks (compact-buf)
            (let ((result (make-array 0 :element-type '(unsigned-byte 8)

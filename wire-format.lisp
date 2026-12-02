@@ -1272,6 +1272,40 @@
 ;;; Skipping elements
 ;;; This is called at the lowest level, so arg types are assumed to be correct
 
+(declaim (ftype (function ((simple-array (unsigned-byte 8) (*)) array-index array-index)
+                          (values (unsigned-byte 32) array-index))
+                decode-uint32-bounded)
+         (inline decode-uint32-bounded))
+(defun decode-uint32-bounded (buffer index bound)
+  "Decode a uint32 varint from BUFFER at INDEX without reading at or past BOUND.
+   Signals PROTOBUF-ERROR on truncation or varints exceeding 10 bytes."
+  (declare #.$optimize-serialization)
+  (declare (type (simple-array (unsigned-byte 8) (*)) buffer)
+           (type array-index index bound))
+  (let ((idx index)
+        (val 0)
+        (shift 0))
+    (declare (type array-index idx)
+             (type (unsigned-byte 32) val)
+             (type (integer 0 70) shift))
+    (loop repeat 10
+          do (when (i>= idx bound)
+               (protobuf-error
+                "Truncated varint while skipping field: reached limit ~D"
+                bound))
+             (let ((byte (aref buffer idx)))
+               (declare (type (unsigned-byte 8) byte))
+               (iincf idx)
+               (when (i< shift 32)
+                 (setf val (ldb (byte 32 0)
+                                (logior val (ash (ilogand byte #x7f) shift)))))
+               (when (i< byte 128)
+                 (return (values val idx)))
+               (iincf shift 7))
+          finally
+            (protobuf-error
+             "Malformed varint exceeds 10 bytes while skipping field"))))
+
 (defun skip-element (buffer index tag &optional (limit (length buffer)))
   "Skip an element in BUFFER at INDEX whose wire type is given by TAG,
    bounded by LIMIT (clamped to the buffer length).
@@ -1303,9 +1337,9 @@
                   "Malformed varint exceeds 10 bytes while skipping field"))))
       ((#.$wire-type-string)
        (multiple-value-bind (len idx)
-           (decode-uint32 buffer index)
+           (decode-uint32-bounded buffer index bound)
          (declare (type (unsigned-byte 32) len)
-                  (type fixnum idx))
+                  (type array-index idx))
          (when (> len (i- bound idx))
            (protobuf-error "Skipped field length ~D exceeds remaining buffer length ~D"
                            len (i- bound idx)))
@@ -1316,12 +1350,8 @@
        (i+ index 8))
       ((#.$wire-type-start-group)
        (with-recursion-depth-limit
-         (loop (when (i>= index bound)
-                 (protobuf-error
-                  "Unexpected end of buffer while skipping group: reached limit ~D"
-                  bound))
-               (multiple-value-bind (new-tag idx)
-                   (decode-uint32 buffer index)
+         (loop (multiple-value-bind (new-tag idx)
+                   (decode-uint32-bounded buffer index bound)
                  (cond ((not (i= (ilogand new-tag #x7) $wire-type-end-group))
                         ;; If it's not the end of a group, skip the next element
                         (setq index (skip-element buffer idx new-tag bound)))
