@@ -651,12 +651,10 @@ the result is PROTO-EQUAL with MSG."
     (assert-true (parse-str 'google:struct (make-nested-struct-json 100)))
     (assert-condition proto:protobuf-error
         (parse-str 'google:struct (make-nested-struct-json 101)))
-    ;; Well-known type: google.protobuf.ListValue. Each element is parsed as a
-    ;; google.protobuf.Value message (1 level) and each nested list costs 1 more,
-    ;; so DEPTH nested inner lists consume 2 * DEPTH + 1 levels.
-    (assert-true (parse-str 'google:list-value (make-nested-list-value-json 49)))
+    ;; Well-known type: google.protobuf.ListValue
+    (assert-true (parse-str 'google:list-value (make-nested-list-value-json 100)))
     (assert-condition proto:protobuf-error
-        (parse-str 'google:list-value (make-nested-list-value-json 50)))
+        (parse-str 'google:list-value (make-nested-list-value-json 101)))
     ;; Well-known type: google.protobuf.Any (Any-in-Any and Any wrapping nested message)
     (assert-true (parse-str 'google:any (make-nested-any-in-any-json 100)))
     (assert-condition proto:protobuf-error

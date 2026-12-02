@@ -652,15 +652,8 @@ calls to PARSE-JSON-IMPL."
     ((google:list-value)
      (pi::expect-char stream #\[)
      (loop with ret = (google:make-list-value)
-           do (multiple-value-bind (data err)
-                  (parse-value-from-json 'google:value
-                                         :stream stream
-                                         :ignore-unknown-fields-p ignore-unknown-fields-p)
-                (if err
-                    (protobuf-error
-                     "Error while parsing well known type VALUE from JSON format at position ~D."
-                     (file-position stream))
-                    (push data (google:list-value.values ret))))
+           do (push (parse-special-json 'google:value stream ignore-unknown-fields-p)
+                    (google:list-value.values ret))
               (if (eql (peek-char nil stream nil) #\,)
                   (pi::expect-char stream #\,)
                   (progn
