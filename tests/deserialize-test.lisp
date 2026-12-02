@@ -248,3 +248,149 @@ Parameters
           #+sbcl (progn
                    (fmakunbound '(:protobuf :deserialize pb:inner))
                    (fmakunbound '(:protobuf :deserialize pb:outer))))))))
+
+(pi:define-message depth-test-node ()
+  (val :index 1 :type proto:int32 :kind :scalar
+       :label (:optional) :field-presence :explicit
+       :json-name "val")
+  (child :index 2 :type depth-test-node :kind :message
+         :label (:optional) :field-presence :explicit
+         :json-name "child")
+  (children :index 3 :type depth-test-node :kind :message
+            :label (:repeated :list) :field-presence :implicit
+            :json-name "children")
+  (pi:define-map node-map
+     :key-type cl:string
+     :value-type depth-test-node
+     :json-name "nodeMap"
+     :value-kind :message
+     :index 4
+     :field-presence :explicit)
+  (grp :index 5 :type depth-test-node :kind :group
+       :label (:optional) :field-presence :explicit
+       :json-name "grp"))
+
+(deftest test-recursion-depth-limit (deserialize-suite)
+  (labels ((concat-bytes (&rest chunks)
+             (let* ((total (reduce #'+ chunks :key #'length))
+                    (out (make-array total :element-type '(unsigned-byte 8)))
+                    (pos 0))
+               (dolist (chunk chunks out)
+                 (replace out chunk :start1 pos)
+                 (incf pos (length chunk)))))
+           (encode-varint-bytes (n)
+             (let ((bytes ()))
+               (loop do (let ((low (logand n #x7f)))
+                          (setf n (ash n -7))
+                          (push (if (plusp n) (logior low #x80) low) bytes))
+                     while (plusp n))
+               (make-array (length bytes)
+                           :element-type '(unsigned-byte 8)
+                           :initial-contents (nreverse bytes))))
+           (make-bytes (&rest octets)
+             (make-array (length octets)
+                         :element-type '(unsigned-byte 8)
+                         :initial-contents octets))
+           (wrap-length-delimited (tag-byte payload)
+             (concat-bytes (make-bytes tag-byte)
+                           (encode-varint-bytes (length payload))
+                           payload))
+           (make-nested-singular (depth)
+             (let ((bytes (make-bytes #x08 #x2A)))
+               (dotimes (i depth bytes)
+                 (setf bytes (wrap-length-delimited #x12 bytes)))))
+           (make-nested-repeated (depth)
+             (let ((bytes (make-bytes #x08 #x2A)))
+               (dotimes (i depth bytes)
+                 (setf bytes (wrap-length-delimited #x1A bytes)))))
+           (make-nested-map (depth)
+             ;; Field 4 (#x22) map entry: key field 1 ("k" = #x0A #x01 #x6B),
+             ;; value field 2 (#x12 <len> <payload>).
+             (let ((bytes (make-bytes #x08 #x2A)))
+               (dotimes (i depth bytes)
+                 (let ((entry (concat-bytes (make-bytes #x0A #x01 #x6B)
+                                            (wrap-length-delimited #x12 bytes))))
+                   (setf bytes (wrap-length-delimited #x22 entry))))))
+           (make-nested-known-group (depth)
+             ;; Field 5 group: start tag #x2B, end tag #x2C.
+             (let ((bytes (make-bytes #x08 #x2A)))
+               (dotimes (i depth bytes)
+                 (setf bytes (concat-bytes (make-bytes #x2B) bytes (make-bytes #x2C))))))
+           (make-nested-unknown-group (depth)
+             ;; Unknown field 100 group: start tag #xA3 #x06, end tag #xA4 #x06.
+             (let ((bytes (make-bytes #x08 #x2A)))
+               (dotimes (i depth bytes)
+                 (setf bytes (concat-bytes (make-bytes #xA3 #x06) bytes (make-bytes #xA4 #x06))))))
+           (make-combined-msg-and-skipped-group (msg-depth group-depth)
+             (let ((bytes (make-nested-unknown-group group-depth)))
+               (dotimes (i msg-depth bytes)
+                 (setf bytes (wrap-length-delimited #x12 bytes)))))
+           (make-wide-siblings (count)
+             (let* ((leaf (wrap-length-delimited #x1A (make-bytes #x08 #x01)))
+                    (out (make-array (* count (length leaf))
+                                     :element-type '(unsigned-byte 8))))
+               (dotimes (i count out)
+                 (replace out leaf :start1 (* i (length leaf))))))
+           (make-unclosed-group-poc (count)
+             (let ((buf (make-array (* 2 count) :element-type '(unsigned-byte 8))))
+               (dotimes (i count buf)
+                 (setf (aref buf (* 2 i)) #xA3
+                       (aref buf (1+ (* 2 i))) #x06)))))
+    (let ((poc-bytes (make-unclosed-group-poc 30000))
+          (wide-default (make-wide-siblings 150))
+          (singular-at-100 (make-nested-singular 100))
+          (singular-at-101 (make-nested-singular 101))
+          (unknown-grp-at-100 (make-nested-unknown-group 100))
+          (unknown-grp-at-101 (make-nested-unknown-group 101)))
+      (flet ((verify-current-deserializer ()
+               ;; Default limit (100): exact limit succeeds, limit + 1 fails.
+               (assert-true (proto:deserialize-from-bytes 'depth-test-node singular-at-100))
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'depth-test-node singular-at-101))
+               (assert-true (proto:deserialize-from-bytes 'depth-test-node unknown-grp-at-100))
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'depth-test-node unknown-grp-at-101))
+               ;; Large unknown start-group PoC fails cleanly without stack overflow.
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes 'depth-test-node poc-bytes))
+               ;; Sibling breadth (> limit sibling submessages at depth 1) succeeds.
+               (let ((wide-msg (proto:deserialize-from-bytes 'depth-test-node wide-default)))
+                 (assert-eql 150 (length (depth-test-node.children wide-msg))))
+               ;; Every nesting kind at the limit: singular, repeated, map, known group,
+               ;; and unknown skipped group.
+               (dolist (builder (list #'make-nested-singular
+                                      #'make-nested-repeated
+                                      #'make-nested-map
+                                      #'make-nested-known-group
+                                      #'make-nested-unknown-group))
+                 (assert-true (proto:deserialize-from-bytes
+                               'depth-test-node (funcall builder 100)))
+                 (assert-condition proto:protobuf-error
+                     (proto:deserialize-from-bytes
+                      'depth-test-node (funcall builder 101))))
+               ;; Combined depth: 98 nested messages + 2 nested unknown groups = 100 (ok),
+               ;; 98 nested messages + 3 nested unknown groups = 101 (error).
+               (assert-true (proto:deserialize-from-bytes
+                             'depth-test-node
+                             (make-combined-msg-and-skipped-group 98 2)))
+               (assert-condition proto:protobuf-error
+                   (proto:deserialize-from-bytes
+                    'depth-test-node
+                    (make-combined-msg-and-skipped-group 98 3)))
+               ;; Recovery after catching protobuf-error.
+               (assert-false pi::*recursion-depth-remaining*)
+               (assert-true (proto:deserialize-from-bytes 'depth-test-node singular-at-100))))
+        (unwind-protect
+             (progn
+               ;; 1. Reflective deserializer
+               (verify-current-deserializer)
+               ;; 2. Compiled deserializer (direct-struct-p = T)
+               (eval '(pi:make-deserializer depth-test-node))
+               (verify-current-deserializer)
+               ;; 3. Compiled deserializer (direct-struct-p = NIL)
+               (eval (pi::generate-deserializer
+                      (proto:find-message-descriptor 'depth-test-node)
+                      :direct-struct-p nil))
+               (verify-current-deserializer))
+          #-sbcl (setf (get 'depth-test-node :deserialize) nil)
+          #+sbcl (fmakunbound '(:protobuf :deserialize depth-test-node)))))))

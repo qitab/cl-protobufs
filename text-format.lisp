@@ -284,7 +284,8 @@ Parameters:
   (declare (type symbol type)
            (type stream stream))
   (let ((message (find-message-descriptor type :error-p t)))
-    (parse-text-format-impl message :stream stream)))
+    (with-top-level-recursion-limit
+      (parse-text-format-impl message :stream stream))))
 
 (defun parse-text-format-impl
     (msg-desc &key (stream *standard-input*))
@@ -356,7 +357,8 @@ returned as a list with T as a third value."
              (skip-whitespace-comments-and-chars stream)
              (let ((start-char (expect-char stream '(#\{ #\<))))
                (prog1
-                   (parse-text-format-impl (find-message-descriptor type) :stream stream)
+                   (with-recursion-depth-limit
+                     (parse-text-format-impl (find-message-descriptor type) :stream stream))
                  (skip-whitespace-comments-and-chars stream)
                  (expect-matching-end stream start-char))))
            (parse-scalar ()

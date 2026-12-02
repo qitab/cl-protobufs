@@ -348,10 +348,11 @@ Parameters:
    END is the last byte plus one.
    Returns two values: the new object and the final index into BUFFER."
   (check-type type symbol)
-  (let ((fast-function (custom-deserializer type)))
-    (if fast-function
-        (funcall (the function fast-function) buffer start end)
-        (%deserialize type buffer start end))))
+  (with-top-level-recursion-limit
+    (let ((fast-function (custom-deserializer type)))
+      (if fast-function
+          (funcall (the function fast-function) buffer start end)
+          (%deserialize type buffer start end)))))
 
 ;; Allow clients to add their own methods.
 ;; For example, you might want to preserve object identity.
@@ -754,11 +755,12 @@ Parameters:
                                  0)))
                (if group-p
                    (multiple-value-bind (obj end)
-                       (cond (deserializer
-                              (funcall deserializer buffer index (length buffer) end-tag))
-                             (t
-                              (%deserialize
-                               submessage buffer index nil end-tag)))
+                       (with-recursion-depth-limit
+                         (cond (deserializer
+                                (funcall deserializer buffer index (length buffer) end-tag))
+                               (t
+                                (%deserialize
+                                 submessage buffer index nil end-tag))))
                      (values (if repeated-p (cons obj (car cell)) obj)
                              end))
                    (multiple-value-bind (embedded-msg-len start)
@@ -773,12 +775,14 @@ Parameters:
                                     ;; For lazy fields, just store bytes in the %%bytes field.
                                     (make-message-with-bytes type (subseq buffer start end)))
                                    (deserializer
-                                    (funcall deserializer buffer
-                                             start end end-tag))
+                                    (with-recursion-depth-limit
+                                      (funcall deserializer buffer
+                                               start end end-tag)))
                                    (t
-                                    (%deserialize
-                                     submessage buffer
-                                     start end end-tag)))))
+                                    (with-recursion-depth-limit
+                                      (%deserialize
+                                       submessage buffer
+                                       start end end-tag))))))
                        (values (if repeated-p (cons obj (car cell)) obj)
                                end))))))))))
 
@@ -1152,7 +1156,8 @@ Parameters:
                       (find-map-descriptor class))))
         (elem-type (pick-vector-element-type class)))
     (flet ((call-deserializer (msg vbuf start end &optional (end-tag 0))
-             (call-pseudo-method :deserialize msg vbuf start end end-tag))
+             `(with-recursion-depth-limit
+                ,(call-pseudo-method :deserialize msg vbuf start end end-tag)))
            (emit-push (val-form)
              (if direct-vector-p
                  (with-gensyms (vec)
@@ -1262,7 +1267,8 @@ Parameters:
                       (find-enum-descriptor class)
                       (find-map-descriptor class)))))
     (flet ((call-deserializer (msg vbuf start end &optional (end-tag 0))
-             (call-pseudo-method :deserialize msg vbuf start end end-tag))
+             `(with-recursion-depth-limit
+                ,(call-pseudo-method :deserialize msg vbuf start end end-tag)))
            (emit-mv-decode (decode-form)
              (if value-consumer
                  (let ((next-idx (gensym "NEXT-INDEX")))

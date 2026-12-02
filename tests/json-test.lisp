@@ -530,3 +530,153 @@ the result is PROTO-EQUAL with MSG."
                        (format s "~@/cl-protobufs.json:fmt/" msg))))))
     (assert-equality #'string= expected actual)))
 
+(deftest test-parse-json-recursion-depth (json-suite)
+  (flet ((parse-str (type str &key ignore-unknown-fields-p)
+           (with-input-from-string (s str)
+             (proto:parse-json type
+                               :stream s
+                               :ignore-unknown-fields-p ignore-unknown-fields-p)))
+         (make-nested-message-json (depth)
+           (with-output-to-string (s)
+             (write-string "{" s)
+             (dotimes (i depth)
+               (write-string "\"repeated_message\": [{" s))
+             (write-string "\"int_field\": 7" s)
+             (dotimes (i depth)
+               (write-string "}]" s))
+             (write-string "}" s)))
+         (make-nested-skipped-object-json (depth)
+           (with-output-to-string (s)
+             (write-string "{\"unknown\": " s)
+             (dotimes (i depth)
+               (write-string "{\"a\": " s))
+             (write-string "1" s)
+             (dotimes (i depth)
+               (write-string "}" s))
+             (write-string "}" s)))
+         (make-nested-skipped-array-json (depth)
+           (with-output-to-string (s)
+             (write-string "{\"unknown\": " s)
+             (dotimes (i depth)
+               (write-string "[" s))
+             (write-string "1" s)
+             (dotimes (i depth)
+               (write-string "]" s))
+             (write-string "}" s)))
+         (make-nested-struct-json (depth)
+           ;; Top-level struct (depth 0) + DEPTH nested inner structs.
+           (with-output-to-string (s)
+             (write-string "{\"a\": " s)
+             (dotimes (i depth)
+               (write-string "{\"a\": " s))
+             (write-string "1" s)
+             (dotimes (i depth)
+               (write-string "}" s))
+             (write-string "}" s)))
+         (make-nested-list-value-json (depth)
+           ;; Top-level list-value (depth 0) + DEPTH nested inner list-values.
+           (with-output-to-string (s)
+             (write-string "[" s)
+             (dotimes (i depth)
+               (write-string "[" s))
+             (write-string "1" s)
+             (dotimes (i depth)
+               (write-string "]" s))
+             (write-string "]" s)))
+         (make-nested-any-in-any-json (any-layers)
+           ;; ANY-LAYERS nested google.protobuf.Any wrappers around a flat TextFormatTest.
+           ;; Unpacking each Any consumes 1 depth level, for total depth = ANY-LAYERS.
+           (with-output-to-string (s)
+             (dotimes (i (1- any-layers))
+               (write-string
+                "{\"url\": \"type.googleapis.com/google.protobuf.Any\", \"value\": " s))
+             (write-string
+              "{\"url\": \"type.googleapis.com/test_proto.TextFormatTest\", \"int_field\": 7}"
+              s)
+             (dotimes (i (1- any-layers))
+               (write-string "}" s))))
+         (make-any-wrapping-nested-message-json (msg-depth)
+           ;; Top-level Any (depth 0) wrapping TextFormatTest (depth 1) + MSG-DEPTH nested
+           ;; repeated_message levels -> total depth = 1 + MSG-DEPTH.
+           (with-output-to-string (s)
+             (write-string
+              "{\"url\": \"type.googleapis.com/test_proto.TextFormatTest\", " s)
+             (dotimes (i msg-depth)
+               (write-string "\"repeated_message\": [{" s))
+             (write-string "\"int_field\": 7" s)
+             (dotimes (i msg-depth)
+               (write-string "}]" s))
+             (write-string "}" s)))
+         (make-combined-msg-and-skipped-json (msg-depth skip-depth)
+           (with-output-to-string (s)
+             (write-string "{" s)
+             (dotimes (i msg-depth)
+               (write-string "\"repeated_message\": [{" s))
+             (write-string "\"unknown\": " s)
+             (dotimes (i skip-depth)
+               (write-string "{\"k\": [" s))
+             (write-string "1" s)
+             (dotimes (i skip-depth)
+               (write-string "]}" s))
+             (dotimes (i msg-depth)
+               (write-string "}]" s))
+             (write-string "}" s)))
+         (make-wide-siblings-json (count)
+           (with-output-to-string (s)
+             (write-string "{\"repeated_message\": [" s)
+             (dotimes (i count)
+               (when (plusp i) (write-string ", " s))
+               (write-string "{\"int_field\": 1}" s))
+             (write-string "]}" s))))
+    ;; Regular nested messages: the limit (100) succeeds, limit + 1 fails.
+    (assert-true (parse-str 'pb:text-format-test (make-nested-message-json 100)))
+    (assert-condition proto:protobuf-error
+        (parse-str 'pb:text-format-test (make-nested-message-json 101)))
+    ;; Skipped unknown JSON objects and arrays
+    (assert-true (parse-str 'pb:text-format-test
+                            (make-nested-skipped-object-json 100)
+                            :ignore-unknown-fields-p t))
+    (assert-condition proto:protobuf-error
+        (parse-str 'pb:text-format-test
+                   (make-nested-skipped-object-json 101)
+                   :ignore-unknown-fields-p t))
+    (assert-true (parse-str 'pb:text-format-test
+                            (make-nested-skipped-array-json 100)
+                            :ignore-unknown-fields-p t))
+    (assert-condition proto:protobuf-error
+        (parse-str 'pb:text-format-test
+                   (make-nested-skipped-array-json 101)
+                   :ignore-unknown-fields-p t))
+    ;; Well-known type: google.protobuf.Struct
+    (assert-true (parse-str 'google:struct (make-nested-struct-json 100)))
+    (assert-condition proto:protobuf-error
+        (parse-str 'google:struct (make-nested-struct-json 101)))
+    ;; Well-known type: google.protobuf.ListValue. Each element is parsed as a
+    ;; google.protobuf.Value message (1 level) and each nested list costs 1 more,
+    ;; so DEPTH nested inner lists consume 2 * DEPTH + 1 levels.
+    (assert-true (parse-str 'google:list-value (make-nested-list-value-json 49)))
+    (assert-condition proto:protobuf-error
+        (parse-str 'google:list-value (make-nested-list-value-json 50)))
+    ;; Well-known type: google.protobuf.Any (Any-in-Any and Any wrapping nested message)
+    (assert-true (parse-str 'google:any (make-nested-any-in-any-json 100)))
+    (assert-condition proto:protobuf-error
+        (parse-str 'google:any (make-nested-any-in-any-json 101)))
+    (assert-true (parse-str 'google:any (make-any-wrapping-nested-message-json 99)))
+    (assert-condition proto:protobuf-error
+        (parse-str 'google:any (make-any-wrapping-nested-message-json 100)))
+    ;; Combined depth: 96 nested messages + 2 skipped object/array pairs (96 + 4 = 100 ok,
+    ;; 97 nested messages + 2 skipped object/array pairs = 101 error).
+    (assert-true (parse-str 'pb:text-format-test
+                            (make-combined-msg-and-skipped-json 96 2)
+                            :ignore-unknown-fields-p t))
+    (assert-condition proto:protobuf-error
+        (parse-str 'pb:text-format-test
+                   (make-combined-msg-and-skipped-json 97 2)
+                   :ignore-unknown-fields-p t))
+    ;; Sibling breadth (more sibling elements at depth 1 than the limit) succeeds.
+    (let ((msg (parse-str 'pb:text-format-test (make-wide-siblings-json 150))))
+      (assert-eql 150 (length (pb:repeated-message msg))))
+    ;; State recovery after catching protobuf-error.
+    (assert-true (parse-str 'pb:text-format-test
+                            (make-nested-message-json 100)))))
+

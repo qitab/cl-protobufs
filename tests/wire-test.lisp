@@ -656,6 +656,57 @@ Paramaters:
       (assert-condition protobuf-error
           (pi::skip-element (make-bytes #x80) 0 varint-tag (- array-dimension-limit 2))))))
 
+(deftest test-skip-element-group-recursion-depth (wire-format-suite)
+  (let ((start-group-tag (pi::make-wire-tag pi::$wire-type-start-group 100)))
+    (flet ((make-nested-closed-groups (depth)
+             ;; Build DEPTH nested closed groups for field 100 (#xA3 #x06 / #xA4 #x06)
+             ;; around a scalar varint (#x08 #x2A). The outermost start tag occupies
+             ;; indices 0..1; callers pass index 2 and start-group-tag to skip-element.
+             (let* ((total-len (+ (* 4 depth) 2))
+                    (buf (make-array total-len :element-type '(unsigned-byte 8)))
+                    (pos 0))
+               (dotimes (i depth)
+                 (setf (aref buf pos) #xA3
+                       (aref buf (1+ pos)) #x06)
+                 (incf pos 2))
+               (setf (aref buf pos) #x08
+                     (aref buf (1+ pos)) #x2A)
+               (incf pos 2)
+               (dotimes (i depth)
+                 (setf (aref buf pos) #xA4
+                       (aref buf (1+ pos)) #x06)
+                 (incf pos 2))
+               buf))
+           (make-unclosed-groups (count)
+             (let ((buf (make-array (* 2 count) :element-type '(unsigned-byte 8))))
+               (dotimes (i count)
+                 (setf (aref buf (* 2 i)) #xA3
+                       (aref buf (1+ (* 2 i))) #x06))
+               buf)))
+      ;; Default limit (100): exact limit succeeds, limit + 1 signals protobuf-error.
+      (let ((at-default (make-nested-closed-groups 100))
+            (over-default (make-nested-closed-groups 101)))
+        (assert-eql (length at-default)
+                    (pi::skip-element at-default 2 start-group-tag))
+        (assert-condition protobuf-error
+            (pi::skip-element over-default 2 start-group-tag)))
+      ;; Large unclosed start-group payload (30,000 nested tags) fails cleanly.
+      (let ((poc (make-unclosed-groups 30000)))
+        (assert-condition protobuf-error
+            (pi::skip-element poc 2 start-group-tag)))
+      ;; Truncated unclosed group below the recursion limit stops cleanly at bound.
+      (let ((truncated (make-unclosed-groups 5)))
+        (assert-condition protobuf-error
+            (pi::skip-element truncated 2 start-group-tag))
+        ;; Also verify explicit limit < (length buffer) is enforced.
+        (assert-condition protobuf-error
+            (pi::skip-element (make-nested-closed-groups 3) 2 start-group-tag 6)))
+      ;; State recovery: depth budget unwinds cleanly after catching protobuf-error.
+      (assert-false pi::*recursion-depth-remaining*)
+      (let ((at-default (make-nested-closed-groups 100)))
+        (assert-eql (length at-default)
+                    (pi::skip-element at-default 2 start-group-tag))))))
+
 (deftest test-call-with-each-block (wire-format-suite)
   (flet ((collect-blocks (compact-buf)
            (let ((result (make-array 0 :element-type '(unsigned-byte 8)

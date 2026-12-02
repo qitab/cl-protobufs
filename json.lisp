@@ -226,7 +226,8 @@ Parameters:
   (declare (type symbol type))
   (let ((message (find-message-descriptor type :error-p t))
         (pi::*parse-comments* nil))
-    (parse-json-impl message stream ignore-unknown-fields-p nil)))
+    (pi::with-top-level-recursion-limit
+      (parse-json-impl message stream ignore-unknown-fields-p nil))))
 
 (defun parse-json-impl (msg-desc stream ignore-unknown-fields-p spliced-p)
   "Parse a JSON formatted message with descriptor MSG-DESC from STREAM. If IGNORE-UNKNOWN-FIELDS-P
@@ -338,7 +339,8 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
                     ret)
                   (pi::parse-signed-int stream)))))
           ((typep desc 'pi::message-descriptor)
-           (parse-json-impl desc stream ignore-unknown-fields-p nil))
+           (pi::with-recursion-depth-limit
+             (parse-json-impl desc stream ignore-unknown-fields-p nil)))
           ((typep desc 'pi::enum-descriptor)
            (multiple-value-bind (name type-parsed)
                (pi::parse-token-or-string stream)
@@ -386,25 +388,27 @@ be either an array, object, or primitive."
 
 (defun skip-json-array (stream)
   "Skip a JSON array in STREAM."
-  (pi::expect-char stream #\[)
-  (loop do (skip-json-value stream)
-           (if (eql (peek-char nil stream nil) #\,)
-               (pi::expect-char stream #\,)
-               (return)))
-  (pi::skip-whitespace stream)
-  (pi::expect-char stream #\]))
+  (pi::with-recursion-depth-limit
+    (pi::expect-char stream #\[)
+    (loop do (skip-json-value stream)
+             (if (eql (peek-char nil stream nil) #\,)
+                 (pi::expect-char stream #\,)
+                 (return)))
+    (pi::skip-whitespace stream)
+    (pi::expect-char stream #\])))
 
 (defun skip-json-object (stream)
   "Skip a JSON object in STREAM."
-  (pi::expect-char stream #\{)
-  (loop do (pi::parse-string stream)
-           (pi::expect-char stream #\:)
-           (skip-json-value stream)
-           (if (eql (peek-char nil stream nil) #\,)
-               (pi::expect-char stream #\,)
-               (return)))
-  (pi::skip-whitespace stream)
-  (pi::expect-char stream #\}))
+  (pi::with-recursion-depth-limit
+    (pi::expect-char stream #\{)
+    (loop do (pi::parse-string stream)
+             (pi::expect-char stream #\:)
+             (skip-json-value stream)
+             (if (eql (peek-char nil stream nil) #\,)
+                 (pi::expect-char stream #\,)
+                 (return)))
+    (pi::skip-whitespace stream)
+    (pi::expect-char stream #\})))
 
 (defun find-field-descriptor-by-json-name (msg-desc name)
   "Return the field-descriptor with json-name NAME in MSG-DESC."
@@ -561,14 +565,16 @@ calls to PARSE-JSON-IMPL."
        (if (not (special-json-p type))
            ;; Parse the remaining elements in the object into a new message, then pack that message.
            (wkt:pack-any
-            (parse-json-impl (find-message-descriptor type :error-p t)
-                             stream ignore-unknown-fields-p t))
+            (pi::with-recursion-depth-limit
+              (parse-json-impl (find-message-descriptor type :error-p t)
+                               stream ignore-unknown-fields-p t)))
            ;; If URL names a well-known-type, then the next element in the object has key "VALUE",
            ;; and the value is the special JSON format. Parse that and close the object.
            (let (ret)
              (pi::expect-token-or-string stream "value")
              (pi::expect-char stream #\:)
-             (setf ret (parse-special-json type stream ignore-unknown-fields-p))
+             (setf ret (pi::with-recursion-depth-limit
+                         (parse-special-json type stream ignore-unknown-fields-p)))
              (pi::expect-char stream #\})
              (wkt:pack-any ret)))))
 
@@ -664,9 +670,13 @@ calls to PARSE-JSON-IMPL."
     ((google:value)
      (case (peek-char nil stream nil)
        ((#\{) (google:make-value
-               :struct-value (parse-special-json 'google:struct stream ignore-unknown-fields-p)))
+               :struct-value
+               (pi::with-recursion-depth-limit
+                 (parse-special-json 'google:struct stream ignore-unknown-fields-p))))
        ((#\[) (google:make-value
-               :list-value (parse-special-json 'google:list-value stream ignore-unknown-fields-p)))
+               :list-value
+               (pi::with-recursion-depth-limit
+                 (parse-special-json 'google:list-value stream ignore-unknown-fields-p))))
        ((#\") (google:make-value :string-value (pi::parse-string stream)))
        ((#\t)
         (pi::expect-token-or-string stream "true")

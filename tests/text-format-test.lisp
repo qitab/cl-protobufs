@@ -858,5 +858,72 @@ string_fields: 'single' 'quoted'"))))
          'test-pb:text-format-test
          :stream (make-string-input-stream bad)))))
 
+(deftest test-parse-text-format-recursion-depth (text-format-suite)
+  (flet ((make-nested-text (depth style)
+           (with-output-to-string (s)
+             (dotimes (i depth)
+               (ecase style
+                 (:braces (write-string "repeated_message { " s))
+                 (:angles (write-string "repeated_message < " s))
+                 (:bracketed (write-string "repeated_message: [ { " s))))
+             (write-string "int_field: 42" s)
+             (dotimes (i depth)
+               (ecase style
+                 (:braces (write-string " }" s))
+                 (:angles (write-string " >" s))
+                 (:bracketed (write-string " } ]" s))))))
+         (make-unclosed-braces (depth)
+           (with-output-to-string (s)
+             (dotimes (i depth)
+               (write-string "repeated_message { " s))))
+         (make-wide-siblings (count)
+           (with-output-to-string (s)
+             (dotimes (i count)
+               (write-string "repeated_message { int_field: 1 } " s))))
+         (make-wide-bracketed (count)
+           (with-output-to-string (s)
+             (write-string "repeated_message: [" s)
+             (dotimes (i count)
+               (when (plusp i) (write-string ", " s))
+               (write-string "{ int_field: 1 }" s))
+             (write-string "]" s)))
+         (leaf-int-field (msg depth)
+           (let ((curr msg))
+             (dotimes (i depth (test-pb:int-field curr))
+               (setf curr (first (test-pb:repeated-message curr)))))))
+    ;; Default limit (100): braces, angles, and bracketed list syntax.
+    (dolist (style '(:braces :angles :bracketed))
+      (let ((msg (proto:parse-text-format
+                  'test-pb:text-format-test
+                  :stream (make-string-input-stream
+                           (make-nested-text 100 style)))))
+        (assert-eql 42 (leaf-int-field msg 100)))
+      (assert-condition proto:protobuf-error
+          (proto:parse-text-format
+           'test-pb:text-format-test
+           :stream (make-string-input-stream
+                    (make-nested-text 101 style)))))
+    ;; Deeply nested unclosed braces fail cleanly.
+    (assert-condition proto:protobuf-error
+        (proto:parse-text-format
+         'test-pb:text-format-test
+         :stream (make-string-input-stream (make-unclosed-braces 200))))
+    ;; Sibling breadth (more siblings at depth 1 than the limit) succeeds.
+    (let ((msg (proto:parse-text-format
+                'test-pb:text-format-test
+                :stream (make-string-input-stream (make-wide-siblings 150)))))
+      (assert-eql 150 (length (test-pb:repeated-message msg))))
+    ;; Bracketed sibling breadth.
+    (let ((msg (proto:parse-text-format
+                'test-pb:text-format-test
+                :stream (make-string-input-stream (make-wide-bracketed 150)))))
+      (assert-eql 150 (length (test-pb:repeated-message msg))))
+    ;; State recovery after catching protobuf-error.
+    (let ((msg (proto:parse-text-format
+                'test-pb:text-format-test
+                :stream (make-string-input-stream
+                         (make-nested-text 100 :braces)))))
+      (assert-eql 42 (leaf-int-field msg 100)))))
+
 
 

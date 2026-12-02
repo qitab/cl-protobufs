@@ -1315,15 +1315,22 @@
       ((#.$wire-type-64bit)
        (i+ index 8))
       ((#.$wire-type-start-group)
-       (loop (multiple-value-bind (new-tag idx)
-                 (decode-uint32 buffer index)
-               (cond ((not (i= (ilogand new-tag #x7) $wire-type-end-group))
-                      ;; If it's not the end of a group, skip the next element
-                      (setq index (skip-element buffer idx new-tag bound)))
-                     ;; If it's the end of the expected group, we're done
-                     ((i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group))
-                      (return idx))
-                     (t
-                      (assert (i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group)) ()
-                              "Couldn't find a matching end group tag"))))))
+       (with-recursion-depth-limit
+         (loop (when (i>= index bound)
+                 (protobuf-error
+                  "Unexpected end of buffer while skipping group: reached limit ~D"
+                  bound))
+               (multiple-value-bind (new-tag idx)
+                   (decode-uint32 buffer index)
+                 (cond ((not (i= (ilogand new-tag #x7) $wire-type-end-group))
+                        ;; If it's not the end of a group, skip the next element
+                        (setq index (skip-element buffer idx new-tag bound)))
+                       ;; If it's the end of the expected group, we're done
+                       ((i= (i- tag $wire-type-start-group) (i- new-tag $wire-type-end-group))
+                        (return idx))
+                       (t
+                        (assert (i= (i- tag $wire-type-start-group)
+                                    (i- new-tag $wire-type-end-group))
+                                ()
+                                "Couldn't find a matching end group tag")))))))
       (t index))))
