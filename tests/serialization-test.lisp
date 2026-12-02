@@ -580,165 +580,183 @@ Parameters
          :label (:optional) :field-presence :explicit
          :json-name "after"))
 
+(defun make-skipped-test-bytes (octets)
+  (make-array (length octets)
+              :element-type '(unsigned-byte 8)
+              :initial-contents octets))
+
+(defun make-skipped-pattern-bytes (count)
+  (let ((vec (make-byte-vector count)))
+    (dotimes (i count vec)
+      (setf (aref vec i) (mod i 256)))))
+
+(defun make-skipped-repeating-pair-bytes (pairs b0 b1)
+  (let ((vec (make-byte-vector (* 2 pairs))))
+    (dotimes (i pairs vec)
+      (setf (aref vec (* 2 i)) b0
+            (aref vec (1+ (* 2 i))) b1))))
+
+(defun check-nested-skipped-single-block ()
+  ;; 1. Single-block write: child skipped bytes must not overstate
+  ;;    the sub-message length prefix and swallow trailing fields.
+  (let* ((small-payload (make-skipped-test-bytes '(#xAA #xBB #xCC #xDD)))
+         (src (make-skipped-nested-outer-v2
+               :trusted 1
+               :child (make-skipped-nested-inner-v2
+                       :known "ok"
+                       :unknown-payload small-payload)))
+         (v1 (deserialize-from-bytes
+              'skipped-nested-outer-v1
+              (serialize-to-bytes src 'skipped-nested-outer-v2))))
+    (setf (skipped-nested-outer-v1.after v1) 42)
+    (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
+           (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
+           (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
+      (assert-eql 1 (skipped-nested-outer-v1.trusted dst-v1))
+      (assert-equal "ok" (skipped-nested-inner-v1.known
+                          (skipped-nested-outer-v1.child dst-v1)))
+      (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
+      (assert-eql 1 (skipped-nested-outer-v2.trusted dst-v2))
+      (assert-equal "ok" (skipped-nested-inner-v2.known
+                          (skipped-nested-outer-v2.child dst-v2)))
+      (assert-equalp small-payload
+                     (skipped-nested-inner-v2.unknown-payload
+                      (skipped-nested-outer-v2.child dst-v2)))
+      (assert-eql 42 (skipped-nested-outer-v2.after dst-v2)))))
+
+(defun check-nested-skipped-block-boundary ()
+  ;; 2. Block-boundary crossing: prefix pads near the 100-byte
+  ;;    initial buffer block boundary while unknown-payload contains
+  ;;    encoded `trusted = 7` pairs (#x08 #x07). An understated
+  ;;    sub-message length must not leak bytes into parent fields.
+  (let* ((prefix (make-string 85 :initial-element #\a))
+         (boundary-payload (make-skipped-repeating-pair-bytes 20 #x08 #x07))
+         (src (make-skipped-nested-outer-v2
+               :trusted 1
+               :prefix prefix
+               :child (make-skipped-nested-inner-v2
+                       :known "hi"
+                       :unknown-payload boundary-payload)))
+         (v1 (deserialize-from-bytes
+              'skipped-nested-outer-v1
+              (serialize-to-bytes src 'skipped-nested-outer-v2))))
+    (setf (skipped-nested-outer-v1.trusted v1) 1
+          (skipped-nested-outer-v1.after v1) 42)
+    (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
+           (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
+           (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
+      (assert-eql 1 (skipped-nested-outer-v1.trusted dst-v1))
+      (assert-equal prefix (skipped-nested-outer-v1.prefix dst-v1))
+      (assert-equal "hi" (skipped-nested-inner-v1.known
+                          (skipped-nested-outer-v1.child dst-v1)))
+      (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
+      (assert-eql 1 (skipped-nested-outer-v2.trusted dst-v2))
+      (assert-equal prefix (skipped-nested-outer-v2.prefix dst-v2))
+      (assert-equal "hi" (skipped-nested-inner-v2.known
+                          (skipped-nested-outer-v2.child dst-v2)))
+      (assert-equalp boundary-payload
+                     (skipped-nested-inner-v2.unknown-payload
+                      (skipped-nested-outer-v2.child dst-v2)))
+      (assert-eql 42 (skipped-nested-outer-v2.after dst-v2)))))
+
+(defun check-nested-skipped-large-payload ()
+  ;; 3. Large skipped-bytes payload (> 100 bytes) without prefix.
+  (let* ((large-payload (make-skipped-pattern-bytes 150))
+         (src (make-skipped-nested-outer-v2
+               :trusted 3
+               :child (make-skipped-nested-inner-v2
+                       :known "large"
+                       :unknown-payload large-payload)
+               :after 99))
+         (v1 (deserialize-from-bytes
+              'skipped-nested-outer-v1
+              (serialize-to-bytes src 'skipped-nested-outer-v2)))
+         (re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
+         (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
+         (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
+    (assert-eql 3 (skipped-nested-outer-v1.trusted dst-v1))
+    (assert-equal "large" (skipped-nested-inner-v1.known
+                           (skipped-nested-outer-v1.child dst-v1)))
+    (assert-eql 99 (skipped-nested-outer-v1.after dst-v1))
+    (assert-eql 3 (skipped-nested-outer-v2.trusted dst-v2))
+    (assert-equal "large" (skipped-nested-inner-v2.known
+                           (skipped-nested-outer-v2.child dst-v2)))
+    (assert-equalp large-payload
+                   (skipped-nested-inner-v2.unknown-payload
+                    (skipped-nested-outer-v2.child dst-v2)))
+    (assert-eql 99 (skipped-nested-outer-v2.after dst-v2))))
+
+(defun check-nested-skipped-repeated ()
+  ;; 4. Repeated nested sub-messages spanning single and multi-block
+  ;;    skipped-bytes writes.
+  (let* ((p1 (make-skipped-test-bytes '(#x01 #x02 #x03 #x04 #x05)))
+         (p2 (make-skipped-pattern-bytes 120))
+         (p3 (make-skipped-test-bytes '(#x10 #x20 #x30 #x40 #x50 #x60)))
+         (src (make-skipped-nested-outer-v2
+               :trusted 5
+               :children (list (make-skipped-nested-inner-v2
+                                :known "first"
+                                :unknown-payload p1)
+                               (make-skipped-nested-inner-v2
+                                :known "second"
+                                :unknown-payload p2)
+                               (make-skipped-nested-inner-v2
+                                :known "third"
+                                :unknown-payload p3))))
+         (v1 (deserialize-from-bytes
+              'skipped-nested-outer-v1
+              (serialize-to-bytes src 'skipped-nested-outer-v2))))
+    (setf (skipped-nested-outer-v1.after v1) 42)
+    (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
+           (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
+           (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes))
+           (v1-children (skipped-nested-outer-v1.children dst-v1))
+           (v2-children (skipped-nested-outer-v2.children dst-v2)))
+      (assert-eql 5 (skipped-nested-outer-v1.trusted dst-v1))
+      (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
+      (assert-equal '("first" "second" "third")
+                    (mapcar #'skipped-nested-inner-v1.known v1-children))
+      (assert-eql 5 (skipped-nested-outer-v2.trusted dst-v2))
+      (assert-eql 42 (skipped-nested-outer-v2.after dst-v2))
+      (assert-equal '("first" "second" "third")
+                    (mapcar #'skipped-nested-inner-v2.known v2-children))
+      (assert-equalp p1 (skipped-nested-inner-v2.unknown-payload (first v2-children)))
+      (assert-equalp p2 (skipped-nested-inner-v2.unknown-payload (second v2-children)))
+      (assert-equalp p3 (skipped-nested-inner-v2.unknown-payload (third v2-children))))))
+
+(defun check-nested-skipped-empty ()
+  ;; 5. Empty %%skipped-bytes vector must add 0 bytes without error.
+  (let* ((child (make-skipped-nested-inner-v1 :known "empty-skip"))
+         (outer (make-skipped-nested-outer-v1
+                 :trusted 7
+                 :child child
+                 :after 42)))
+    (setf (pi::message-%%skipped-bytes child) (make-byte-vector 0))
+    (let* ((re-bytes (serialize-to-bytes outer 'skipped-nested-outer-v1))
+           (dst (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes)))
+      (assert-eql 7 (skipped-nested-outer-v1.trusted dst))
+      (assert-equal "empty-skip" (skipped-nested-inner-v1.known
+                                  (skipped-nested-outer-v1.child dst)))
+      (assert-eql 42 (skipped-nested-outer-v1.after dst)))))
+
 ;;; Verify nested sub-messages carrying %%skipped-bytes serialize with accurate
 ;;; wire-format length prefixes across single-block writes, block-boundary
 ;;; crossings, large payloads, repeated sub-messages, and empty skipped vectors.
 (deftest test-nested-skipped-bytes-round-trip (serialization-suite)
   (let ((message-classes '(skipped-nested-inner-v1 skipped-nested-inner-v2
                            skipped-nested-outer-v1 skipped-nested-outer-v2)))
-    (flet ((make-bytes (octets)
-             (make-array (length octets)
-                         :element-type '(unsigned-byte 8)
-                         :initial-contents octets))
-           (make-pattern-bytes (count)
-             (let ((vec (make-byte-vector count)))
-               (dotimes (i count vec)
-                 (setf (aref vec i) (mod i 256)))))
-           (make-repeating-pair-bytes (pairs b0 b1)
-             (let ((vec (make-byte-vector (* 2 pairs))))
-               (dotimes (i pairs vec)
-                 (setf (aref vec (* 2 i)) b0
-                       (aref vec (1+ (* 2 i))) b1)))))
-      (unwind-protect
-           (loop :for optimized :in '(nil t) :do
-             (when optimized
-               (dolist (class message-classes)
-                 (let ((message (find-message-descriptor class :error-p t)))
-                   (handler-bind ((style-warning #'muffle-warning))
-                     (eval (pi::generate-deserializer message))
-                     (eval (pi::generate-serializer message))))))
-             ;; 1. Single-block write: child skipped bytes must not overstate
-             ;;    the sub-message length prefix and swallow trailing fields.
-             (let* ((small-payload (make-bytes '(#xAA #xBB #xCC #xDD)))
-                    (src (make-skipped-nested-outer-v2
-                          :trusted 1
-                          :child (make-skipped-nested-inner-v2
-                                  :known "ok"
-                                  :unknown-payload small-payload)))
-                    (v1 (deserialize-from-bytes
-                         'skipped-nested-outer-v1
-                         (serialize-to-bytes src 'skipped-nested-outer-v2))))
-               (setf (skipped-nested-outer-v1.after v1) 42)
-               (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
-                      (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
-                      (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
-                 (assert-eql 1 (skipped-nested-outer-v1.trusted dst-v1))
-                 (assert-equal "ok" (skipped-nested-inner-v1.known
-                                     (skipped-nested-outer-v1.child dst-v1)))
-                 (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
-                 (assert-eql 1 (skipped-nested-outer-v2.trusted dst-v2))
-                 (assert-equal "ok" (skipped-nested-inner-v2.known
-                                     (skipped-nested-outer-v2.child dst-v2)))
-                 (assert-equalp small-payload
-                                (skipped-nested-inner-v2.unknown-payload
-                                 (skipped-nested-outer-v2.child dst-v2)))
-                 (assert-eql 42 (skipped-nested-outer-v2.after dst-v2))))
-             ;; 2. Block-boundary crossing: prefix pads near the 100-byte
-             ;;    initial buffer block boundary while unknown-payload contains
-             ;;    encoded `trusted = 7` pairs (#x08 #x07). An understated
-             ;;    sub-message length must not leak bytes into parent fields.
-             (let* ((prefix (make-string 85 :initial-element #\a))
-                    (boundary-payload (make-repeating-pair-bytes 20 #x08 #x07))
-                    (src (make-skipped-nested-outer-v2
-                          :trusted 1
-                          :prefix prefix
-                          :child (make-skipped-nested-inner-v2
-                                  :known "hi"
-                                  :unknown-payload boundary-payload)))
-                    (v1 (deserialize-from-bytes
-                         'skipped-nested-outer-v1
-                         (serialize-to-bytes src 'skipped-nested-outer-v2))))
-               (setf (skipped-nested-outer-v1.trusted v1) 1
-                     (skipped-nested-outer-v1.after v1) 42)
-               (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
-                      (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
-                      (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
-                 (assert-eql 1 (skipped-nested-outer-v1.trusted dst-v1))
-                 (assert-equal prefix (skipped-nested-outer-v1.prefix dst-v1))
-                 (assert-equal "hi" (skipped-nested-inner-v1.known
-                                     (skipped-nested-outer-v1.child dst-v1)))
-                 (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
-                 (assert-eql 1 (skipped-nested-outer-v2.trusted dst-v2))
-                 (assert-equal prefix (skipped-nested-outer-v2.prefix dst-v2))
-                 (assert-equal "hi" (skipped-nested-inner-v2.known
-                                     (skipped-nested-outer-v2.child dst-v2)))
-                 (assert-equalp boundary-payload
-                                (skipped-nested-inner-v2.unknown-payload
-                                 (skipped-nested-outer-v2.child dst-v2)))
-                 (assert-eql 42 (skipped-nested-outer-v2.after dst-v2))))
-             ;; 3. Large skipped-bytes payload (> 100 bytes) without prefix.
-             (let* ((large-payload (make-pattern-bytes 150))
-                    (src (make-skipped-nested-outer-v2
-                          :trusted 3
-                          :child (make-skipped-nested-inner-v2
-                                  :known "large"
-                                  :unknown-payload large-payload)
-                          :after 99))
-                    (v1 (deserialize-from-bytes
-                         'skipped-nested-outer-v1
-                         (serialize-to-bytes src 'skipped-nested-outer-v2)))
-                    (re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
-                    (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
-                    (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes)))
-               (assert-eql 3 (skipped-nested-outer-v1.trusted dst-v1))
-               (assert-equal "large" (skipped-nested-inner-v1.known
-                                      (skipped-nested-outer-v1.child dst-v1)))
-               (assert-eql 99 (skipped-nested-outer-v1.after dst-v1))
-               (assert-eql 3 (skipped-nested-outer-v2.trusted dst-v2))
-               (assert-equal "large" (skipped-nested-inner-v2.known
-                                      (skipped-nested-outer-v2.child dst-v2)))
-               (assert-equalp large-payload
-                              (skipped-nested-inner-v2.unknown-payload
-                               (skipped-nested-outer-v2.child dst-v2)))
-               (assert-eql 99 (skipped-nested-outer-v2.after dst-v2)))
-             ;; 4. Repeated nested sub-messages spanning single and multi-block
-             ;;    skipped-bytes writes.
-             (let* ((p1 (make-bytes '(#x01 #x02 #x03 #x04 #x05)))
-                    (p2 (make-pattern-bytes 120))
-                    (p3 (make-bytes '(#x10 #x20 #x30 #x40 #x50 #x60)))
-                    (src (make-skipped-nested-outer-v2
-                          :trusted 5
-                          :children (list (make-skipped-nested-inner-v2
-                                           :known "first"
-                                           :unknown-payload p1)
-                                          (make-skipped-nested-inner-v2
-                                           :known "second"
-                                           :unknown-payload p2)
-                                          (make-skipped-nested-inner-v2
-                                           :known "third"
-                                           :unknown-payload p3))))
-                    (v1 (deserialize-from-bytes
-                         'skipped-nested-outer-v1
-                         (serialize-to-bytes src 'skipped-nested-outer-v2))))
-               (setf (skipped-nested-outer-v1.after v1) 42)
-               (let* ((re-bytes (serialize-to-bytes v1 'skipped-nested-outer-v1))
-                      (dst-v1 (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes))
-                      (dst-v2 (deserialize-from-bytes 'skipped-nested-outer-v2 re-bytes))
-                      (v1-children (skipped-nested-outer-v1.children dst-v1))
-                      (v2-children (skipped-nested-outer-v2.children dst-v2)))
-                 (assert-eql 5 (skipped-nested-outer-v1.trusted dst-v1))
-                 (assert-eql 42 (skipped-nested-outer-v1.after dst-v1))
-                 (assert-equal '("first" "second" "third")
-                               (mapcar #'skipped-nested-inner-v1.known v1-children))
-                 (assert-eql 5 (skipped-nested-outer-v2.trusted dst-v2))
-                 (assert-eql 42 (skipped-nested-outer-v2.after dst-v2))
-                 (assert-equal '("first" "second" "third")
-                               (mapcar #'skipped-nested-inner-v2.known v2-children))
-                 (assert-equalp p1 (skipped-nested-inner-v2.unknown-payload (first v2-children)))
-                 (assert-equalp p2 (skipped-nested-inner-v2.unknown-payload (second v2-children)))
-                 (assert-equalp p3 (skipped-nested-inner-v2.unknown-payload (third v2-children)))))
-             ;; 5. Empty %%skipped-bytes vector must add 0 bytes without error.
-             (let* ((child (make-skipped-nested-inner-v1 :known "empty-skip"))
-                    (outer (make-skipped-nested-outer-v1
-                            :trusted 7
-                            :child child
-                            :after 42)))
-               (setf (pi::message-%%skipped-bytes child) (make-byte-vector 0))
-               (let* ((re-bytes (serialize-to-bytes outer 'skipped-nested-outer-v1))
-                      (dst (deserialize-from-bytes 'skipped-nested-outer-v1 re-bytes)))
-                 (assert-eql 7 (skipped-nested-outer-v1.trusted dst))
-                 (assert-equal "empty-skip" (skipped-nested-inner-v1.known
-                                             (skipped-nested-outer-v1.child dst)))
-                 (assert-eql 42 (skipped-nested-outer-v1.after dst)))))
-        (dolist (class message-classes)
-          (clear-serialization-functions class))))))
+    (unwind-protect
+         (loop :for optimized :in '(nil t) :do
+           (when optimized
+             (dolist (class message-classes)
+               (let ((message (find-message-descriptor class :error-p t)))
+                 (handler-bind ((style-warning #'muffle-warning))
+                   (eval (pi::generate-deserializer message))
+                   (eval (pi::generate-serializer message))))))
+           (check-nested-skipped-single-block)
+           (check-nested-skipped-block-boundary)
+           (check-nested-skipped-large-payload)
+           (check-nested-skipped-repeated)
+           (check-nested-skipped-empty))
+      (dolist (class message-classes)
+        (clear-serialization-functions class)))))
