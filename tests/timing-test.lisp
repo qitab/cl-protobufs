@@ -13,6 +13,7 @@
    (#:oneof-proto #:cl-protobufs.oneof-test)
    (#:proto3-proto #:cl-protobufs.proto3-test)
    (#:map-proto #:cl-protobufs.map-test)
+   (#:text-pb #:cl-protobufs.test-proto)
    (#:pi #:cl-protobufs.implementation)
    (#:benchmark #:org.shirakumo.trivial-benchmark))
   (:export #:run))
@@ -598,3 +599,80 @@ LABEL names the benchmark variant. MAKE-OPTIMIZED generates the optimized
     (run-vector-benchmarks "Packed64Elem"
                            packed-msg
                            (lambda () (install-optimized-codecs 'packed-vector-timing-holder)))))
+
+(defparameter *bench-repeated-message-count* 20
+  "Number of repeated_message entries in the text-format and JSON benchmark inputs.")
+
+(defun bench-text-format-input (&key commented)
+  "Return a representative TextFormatTest text-format string.
+When COMMENTED, add indentation and # comment lines to stress whitespace skipping."
+  (with-output-to-string (s)
+    (flet ((line (indent fmt &rest args)
+             (when commented
+               (format s "~v@T# comment line before the next field~%" indent))
+             (format s "~v@T~?~%" (if commented indent 0) fmt args)))
+      (line 2 "int_field: 100")
+      (line 2 "sint_field: -1")
+      (line 2 "uint_field: 1")
+      (line 2 "float_field: 1.5")
+      (line 2 "double_field: 1.5d0")
+      (line 2 "string_field: \"A somewhat longer string value with \\\"escapes\\\" and\\ttabs\"")
+      (dolist (str '("First" "Second" "Third" "Fourth"))
+        (line 2 "string_fields: '~A'" str))
+      (line 2 "enum_vals: NONE")
+      (line 2 "enum_vals: TWENTY_ONE")
+      (line 2 "two_level_nesting { int_field: 2 }")
+      (line 2 "map_field { key: 1 value: 'one' }")
+      (line 2 "map_field { key: 2 value: 'two' }")
+      (dotimes (i *bench-repeated-message-count*)
+        (line 2 "repeated_message { int_field: ~D message_2 { int_field: ~D } }" i (* 2 i)))
+      (line 2 "int64_field: 123456789012")
+      (line 2 "bool_field: true")
+      (line 2 "oneof_int_field: 5"))))
+
+(defun bench-json-input ()
+  "Return a representative camelCase JSON string for TextFormatTest."
+  (with-output-to-string (s)
+    (format s "{\"intField\":100,\"sintField\":-1,\"uintField\":1,\"floatField\":1.5,")
+    (format s "\"doubleField\":1.5,")
+    (format s "\"stringField\":\"A somewhat longer string value with \\\"escapes\\\" and\\ttabs\",")
+    (format s "\"stringFields\":[\"First\",\"Second\",\"Third\",\"Fourth\"],")
+    (format s "\"enumVals\":[\"NONE\",\"TWENTY_ONE\"],")
+    (format s "\"twoLevelNesting\":{\"intField\":2},")
+    (format s "\"mapField\":{\"1\":\"one\",\"2\":\"two\"},")
+    (format s "\"repeatedMessage\":[")
+    (dotimes (i *bench-repeated-message-count*)
+      (format s "~:[~;,~]{\"intField\":~D,\"message2\":{\"intField\":~D}}" (plusp i) i (* 2 i)))
+    (format s "],\"int64Field\":\"123456789012\",\"boolField\":true,\"oneofIntField\":5}")))
+
+(defun bench-parse-text (text)
+  "Parse TEXT as a text-format TextFormatTest message."
+  (parse-text-format 'text-pb:text-format-test :stream (make-string-input-stream text)))
+
+(defun bench-parse-json (json)
+  "Parse JSON as a TextFormatTest message."
+  (parse-json 'text-pb:text-format-test :stream (make-string-input-stream json)))
+
+(deftest text-format-and-json-times (timing-suite)
+  (let ((plain (bench-text-format-input))
+        (commented (bench-text-format-input :commented t))
+        (json (bench-json-input))
+        (sink (make-broadcast-stream)))
+    ;; Sanity-check the inputs outside the timed sections.
+    (dolist (msg (list (bench-parse-text plain)
+                       (bench-parse-text commented)
+                       (bench-parse-json json)))
+      (assert-eql 100 (text-pb:int-field msg))
+      (assert-eql *bench-repeated-message-count* (length (text-pb:repeated-message msg)))
+      (assert-equal '("First" "Second" "Third" "Fourth") (text-pb:string-fields msg)))
+    (run-timed-section "BM_TextFormat_Parse" "Text Format Parse" 2000
+      (bench-parse-text plain))
+    (run-timed-section "BM_TextFormat_Parse_Commented" "Text Format Parse (commented)" 2000
+      (bench-parse-text commented))
+    (run-timed-section "BM_Json_Parse" "JSON Parse" 2000
+      (bench-parse-json json))
+    (let ((msg (bench-parse-json json)))
+      (run-timed-section "BM_Json_Print_Compact" "JSON Print (compact)" 2000
+        (print-json msg :stream sink :pretty-print-p nil))
+      (run-timed-section "BM_Json_Print_Pretty" "JSON Print (pretty)" 2000
+        (print-json msg :stream sink :pretty-print-p t)))))

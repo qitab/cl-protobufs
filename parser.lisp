@@ -18,6 +18,13 @@
 (defconstant +safe-fixnum-hex-limit+ (ash most-positive-fixnum -4)
   "Largest fixnum N such that (+ (ash N 4) 15) is guaranteed to remain a fixnum.")
 
+(defmacro with-compact-output-to-string ((var) &body body)
+  "Execute BODY with VAR bound to a string output stream and return the collected
+string, like WITH-OUTPUT-TO-STRING, but on SBCL return a BASE-STRING when only
+base characters were written."
+  #+sbcl `(sb-impl::%with-output-to-string (,var) ,@body)
+  #-sbcl `(with-output-to-string (,var) ,@body))
+
 (defun-inline proto-whitespace-char-p (ch)
   (declare #.*optimize-fast-unsafe*)
   (and ch (member ch '(#\space #\tab #\return #\newline))))
@@ -162,17 +169,23 @@ caret string that visually marks the error position in the line."
 (defun parse-token (stream &optional additional-chars)
   "Parse the next token in the stream, then skip following whitespace.
    The returned value is the token."
-  (when (let ((ch (peek-char nil stream nil)))
-          (or (proto-token-char-p ch) (member ch additional-chars)))
-    (loop for ch = (read-char stream nil)
-          for ch1 = (peek-char nil stream nil)
-          collect ch into token
-          until (or (null ch1)
-                    (and (not (proto-token-char-p ch1))
-                         (not (member ch1 additional-chars))))
-          finally (progn
-                    (skip-whitespace stream)
-                    (return (coerce token 'string))))))
+  (let ((ch0 (read-char stream nil)))
+    (unless (and ch0
+                 (or (proto-token-char-p ch0)
+                     (and additional-chars (member ch0 additional-chars))))
+      (when ch0
+        (unread-char ch0 stream))
+      (return-from parse-token nil))
+    (with-compact-output-to-string (s)
+      (loop for ch = ch0 then (read-char stream nil)
+            while (and ch
+                       (or (proto-token-char-p ch)
+                           (and additional-chars (member ch additional-chars))))
+            do (write-char ch s)
+            finally (when ch
+                      (if (proto-whitespace-char-p ch)
+                          (skip-whitespace stream)
+                          (unread-char ch stream)))))))
 
 (defun parse-parenthesized-token (stream)
   "Parse the next token in the stream, then skip the following whitespace.
@@ -181,16 +194,11 @@ caret string that visually marks the error position in the line."
   (let ((left (peek-char nil stream nil)))
     (when (eql left #\()
       (read-char stream))
-    (when (proto-token-char-p (peek-char nil stream nil))
-      (loop for ch = (read-char stream nil)
-            for ch1 = (peek-char nil stream nil)
-            collect ch into token
-            until (or (null ch1) (not (proto-token-char-p ch1)))
-            finally (progn
-                      (skip-whitespace stream)
-                      (when (eql left #\()
-                        (expect-char stream #\)))
-                      (return (coerce token 'string)))))))
+    (let ((token (parse-token stream)))
+      (when token
+        (when (eql left #\()
+          (expect-char stream #\)))
+        token))))
 
 (defun parse-token-or-string (stream)
   (if (eql (peek-char nil stream nil) #\")
@@ -370,16 +378,15 @@ caret string that visually marks the error position in the line."
                           (file-position stream))))
     (if *escape-non-ascii*
         (parse-string-utf8-octets stream ch0)
-        (let ((string-chars nil))
-          (labels ((add-raw (ch)
-                     (push ch string-chars))
+        (with-compact-output-to-string (s)
+          (labels ((add-char (ch)
+                     (write-char ch s)
+                     nil)
                    (add-escaped (code unicode-p)
                      (declare (ignore unicode-p))
-                     (emit-code-point-chars code #'add-raw)))
-            (declare (dynamic-extent #'add-raw #'add-escaped))
-            (scan-quoted-string stream ch0 #'add-raw #'add-escaped))
-          (#+sbcl sb-int:possibly-base-stringize #-sbcl progn
-                  (coerce (nreverse string-chars) 'string))))))
+                     (emit-code-point-chars code #'add-char)))
+            (declare (dynamic-extent #'add-char #'add-escaped))
+            (scan-quoted-string stream ch0 #'add-char #'add-escaped))))))
 
 (defun escape-char (ch)
   "Escape character CH for text-format string printing."

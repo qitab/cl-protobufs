@@ -925,5 +925,52 @@ string_fields: 'single' 'quoted'"))))
                          (make-nested-text 100 :braces)))))
       (assert-eql 42 (leaf-int-field msg 100)))))
 
+(deftest test-parse-token-and-long-string-buffering (text-format-suite)
+  ;; Tokens and strings longer than the string output stream's initial buffer
+  (let* ((str-200 (make-string 200 :initial-element #\a))
+         (str-600 (concatenate 'string
+                               (make-string 300 :initial-element #\x)
+                               "中"
+                               (make-string 299 :initial-element #\y)))
+         (tok-300 (make-string 300 :initial-element #\t))
+         (msg (proto:parse-text-format
+               'test-pb:text-format-test
+               :stream (make-string-input-stream
+                        (format nil "string_field: \"~A\" string_fields: \"~A\""
+                                str-600 str-200)))))
+    (assert-equality #'string= str-600 (test-pb:string-field msg))
+    (assert-equal (list str-200) (test-pb:string-fields msg))
+    (with-input-from-string (s (concatenate 'string "(" tok-300 ") "))
+      (assert-equality #'string=
+                       tok-300
+                       (cl-protobufs.implementation::parse-parenthesized-token s))))
+  ;; Verify that parsing conses little beyond the result string on SBCL
+  #+sbcl
+  (let ((tok-stream (make-string-input-stream "one_level_nesting_field_name_xyz "))
+        (str-stream (make-string-input-stream "\"one_level_nesting_field_name_xyz\" ")))
+    (loop repeat 100
+          do (file-position tok-stream 0)
+             (cl-protobufs.implementation::parse-token tok-stream)
+             (file-position str-stream 0)
+             (cl-protobufs.implementation::parse-string str-stream))
+    (let ((last-tok nil)
+          (tok-consed 0)
+          (last-str nil)
+          (str-consed 0))
+      (let ((before-tok (sb-ext:get-bytes-consed)))
+        (loop repeat 2000
+              do (file-position tok-stream 0)
+                 (setf last-tok (cl-protobufs.implementation::parse-token tok-stream)))
+        (setf tok-consed (- (sb-ext:get-bytes-consed) before-tok)))
+      (let ((before-str (sb-ext:get-bytes-consed)))
+        (loop repeat 2000
+              do (file-position str-stream 0)
+                 (setf last-str (cl-protobufs.implementation::parse-string str-stream)))
+        (setf str-consed (- (sb-ext:get-bytes-consed) before-str)))
+      (assert-equality #'string= "one_level_nesting_field_name_xyz" last-tok)
+      (assert-equality #'string= "one_level_nesting_field_name_xyz" last-str)
+      (assert-true (<= tok-consed (* 2000 512)))
+      (assert-true (<= str-consed (* 2000 512))))))
+
 
 

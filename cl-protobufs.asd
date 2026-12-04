@@ -330,6 +330,7 @@ and functionality for working with them."
    (:module "timing-test"
     :serial t
     :pathname ""
+    :depends-on ("text-format-test")
     :components ((:protobuf-source-file "proto3")
                  (:protobuf-source-file "serialization")
                  (:file "timing-test")))
