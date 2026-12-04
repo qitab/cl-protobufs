@@ -32,9 +32,17 @@
 
 (defun-inline proto-token-char-p (ch)
   (declare #.*optimize-fast-unsafe*)
-  (and ch (or (alpha-char-p ch)
-              (digit-char-p ch)
-              (member ch '(#\_ #\.)))))
+  (and ch
+       (let ((code (char-code ch)))
+         (declare (type fixnum code))
+         (if (i< code 128)
+             (or (and (i<= #.(char-code #\a) code) (i<= code #.(char-code #\z)))
+                 (and (i<= #.(char-code #\A) code) (i<= code #.(char-code #\Z)))
+                 (and (i<= #.(char-code #\0) code) (i<= code #.(char-code #\9)))
+                 (i= code #.(char-code #\_))
+                 (i= code #.(char-code #\.)))
+             (or (alpha-char-p ch)
+                 (digit-char-p ch))))))
 
 (defun-inline ascii-decimal-digit (ch)
   "If CH is a decimal digit character, return its weight 0..9; else NIL."
@@ -71,10 +79,11 @@ are coming up in the STREAM. Returns the next unread character or NIL at EOF."
 
 (defun skip-whitespace (stream)
   "Skip all the whitespace characters that are coming up in the stream."
-  (loop for ch = (peek-char nil stream nil)
-        until (or (null ch) (not (proto-whitespace-char-p ch)))
-        do
-     (read-char stream nil)))
+  (loop for ch = (read-char stream nil)
+        while ch
+        do (unless (proto-whitespace-char-p ch)
+             (unread-char ch stream)
+             (return ch))))
 
 (defun report-error-with-line (stream error-message)
   "It determines the position of an error in the STREAM
@@ -116,16 +125,16 @@ caret string that visually marks the error position in the line."
       (read-char stream)))
 
 (defun expect-char (stream char &optional chars within)
-  "Expect to see 'char' as the next character in the stream; signal an error if it's not there.
-   Then skip all of the following whitespace.
+  "Expect CHAR, a character or a list of acceptable characters, as the next character
+   in STREAM; signal an error if it's not there.
+   Then skip the following whitespace, comments, and characters in CHARS.
    The return value is the character that was eaten."
-  (let (ch)
-    (if (if (listp char)
-            (member (peek-char nil stream nil) char)
-            (eql (peek-char nil stream nil) char))
-        (setq ch (read-char stream))
-        (protobuf-error "No ~S found~@[ within '~A'~] at position ~D"
-                        char within (file-position stream)))
+  (let ((ch (read-char stream nil)))
+    (unless (and ch (if (listp char) (member ch char) (char= ch char)))
+      (when ch
+        (unread-char ch stream))
+      (protobuf-error "No ~S found~@[ within '~A'~] at position ~D"
+                      char within (file-position stream)))
     (maybe-skip-chars stream chars)
     ch))
 
@@ -143,12 +152,12 @@ caret string that visually marks the error position in the line."
    then skip all of the following whitespace."
   (skip-whitespace-comments-and-chars stream)
   (when chars
-    (loop
-      (let ((ch (peek-char nil stream nil)))
-        (when (or (null ch) (not (member ch chars)))
-          (skip-whitespace-comments-and-chars stream)
-          (return-from maybe-skip-chars)))
-      (read-char stream))))
+    (loop for ch = (read-char stream nil)
+          while ch
+          do (unless (member ch chars)
+               (unread-char ch stream)
+               (skip-whitespace-comments-and-chars stream)
+               (return-from maybe-skip-chars)))))
 
 (defun parse-token (stream &optional additional-chars)
   "Parse the next token in the stream, then skip following whitespace.
