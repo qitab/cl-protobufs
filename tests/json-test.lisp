@@ -276,7 +276,7 @@ the result is PROTO-EQUAL with MSG."
 (deftest wrapper-null-test (json-suite)
   (flet ((test-wrapper-type (type)
            (with-input-from-string (s "null")
-             (assert-false (cl-protobufs.json::parse-special-json type s nil)))))
+             (assert-false (cl-protobufs.implementation::parse-special-json type s nil)))))
     (test-wrapper-type 'google:bool-value)
     (test-wrapper-type 'google:string-value)
     (test-wrapper-type 'google:bytes-value)
