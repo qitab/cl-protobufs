@@ -309,6 +309,8 @@ Parameters:
   ;; the vector is accessed by field index, otherwise it requires linear scan.
   ;; TODO(dougk): sparse indices can do better than linear scan.
   (field-vect nil :type (or null vector))
+  ;; Lazily populated map from JSON/proto field names to field-descriptors.
+  (json-field-map nil :type (or null hash-table))
   ;; The extended fields defined in this message.
   (extended-fields () :type list)
   (extensions () :type list)

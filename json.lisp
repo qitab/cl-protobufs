@@ -302,6 +302,34 @@ Parameters:
 
 ;;; Parse objects that were serialized using JSON format.
 
+(defun build-json-field-map (msg-desc)
+  "Build a hash table mapping JSON and proto field names to field-descriptors for MSG-DESC."
+  (let ((table (make-hash-table :test #'equal)))
+    (flet ((put (key field)
+             (when (and key (plusp (length key)) (not (gethash key table)))
+               (setf (gethash key table) field))))
+      ;; Precedence matches (or (find-field-descriptor msg-desc name)
+      ;;                        (find-field-descriptor-by-json-name msg-desc name)).
+      (dolist (field (proto-fields msg-desc))
+        (put (proto-name field) field)
+        (put (proto-qualified-name field) field))
+      (dolist (oneof (proto-oneofs msg-desc))
+        (loop for field across (oneof-descriptor-fields oneof)
+              do (put (proto-name field) field)
+                 (put (proto-qualified-name field) field)))
+      (dolist (field (proto-fields msg-desc))
+        (put (proto-json-name field) field))
+      (dolist (oneof (proto-oneofs msg-desc))
+        (loop for field across (oneof-descriptor-fields oneof)
+              do (put (proto-json-name field) field))))
+    table))
+
+(defun-inline json-field-map (msg-desc)
+  "Return the cached name-to-field-descriptor hash table for MSG-DESC."
+  (or (proto-json-field-map msg-desc)
+      (setf (proto-json-field-map msg-desc)
+            (build-json-field-map msg-desc))))
+
 (defun parse-json (type
                    &key (stream *standard-input*) ignore-unknown-fields-p)
   "Parses JSON text into a protobuf messsage of type TYPE.
@@ -326,7 +354,8 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
     (when (special-json-p msg-class)
       (return-from parse-json-impl
         (parse-special-json msg-class stream ignore-unknown-fields-p)))
-    (let ((object (funcall (get-constructor-name msg-class))))
+    (let ((object (funcall (get-constructor-name msg-class)))
+          (field-map (json-field-map msg-desc)))
       (unless spliced-p
         (expect-char stream #\{)
         (when (eql (peek-char nil stream nil) #\})
@@ -334,8 +363,7 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
           (return-from parse-json-impl object)))
       (loop
         (let* ((name (parse-string stream))
-               (field (or (find-field-descriptor msg-desc name)
-                          (find-field-descriptor-by-json-name msg-desc name)))
+               (field (gethash name field-map))
                (type (and field (proto-class field)))
                (slot (and field (proto-external-field-name field))))
           (expect-char stream #\:)
@@ -544,14 +572,6 @@ be either an array, object, or primitive."
                    (return))))
     (skip-whitespace stream)
     (expect-char stream #\})))
-
-(defun find-field-descriptor-by-json-name (msg-desc name)
-  "Return the field-descriptor with json-name NAME in MSG-DESC."
-  (or (find name (proto-fields msg-desc) :key #'proto-json-name :test #'string=)
-      (loop for oneof in (proto-oneofs msg-desc)
-              thereis (find name (oneof-descriptor-fields oneof)
-                            :key #'proto-json-name
-                            :test #'string=))))
 
 ;; Special JSON mappings for well known types below
 
