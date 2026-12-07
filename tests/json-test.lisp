@@ -740,7 +740,14 @@ the result is PROTO-EQUAL with MSG."
         (proto:parse-json 'pb:text-format-test :stream s))))
 
 (deftest test-json-string-escapes-and-roundtrip (json-suite)
-  (let* ((json-input "{\"stringField\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0001\\u0041\\u4e2d\",\"stringFields\":[\"\",\"plain\"]}")
+  (let* ((grinning #.(if (>= char-code-limit #x110000)
+                         (string (code-char #x1F600))
+                         (coerce (list (code-char #xD83D) (code-char #xDE00)) 'string)))
+         (json-input
+          (concatenate 'string
+                       "{\"stringField\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t"
+                       "\\u0001\\u0041\\u4e2d\\uD83D\\uDE00\","
+                       "\"stringFields\":[\"\",\"plain\"]}"))
          (parsed (with-input-from-string (s json-input)
                    (proto:parse-json 'pb:text-format-test :stream s)))
          (expected-str (concatenate 'string
@@ -751,7 +758,8 @@ the result is PROTO-EQUAL with MSG."
                                     (string #\Return)
                                     (string #\Tab)
                                     (string (code-char 1))
-                                    "A中")))
+                                    "A中"
+                                    grinning)))
     (assert-equality #'string= expected-str (pb:string-field parsed))
     (assert-equal '("" "plain") (pb:string-fields parsed))
     ;; Verify RFC 8259 control-char and quote/backslash escaping in print-json + roundtrip
@@ -763,13 +771,22 @@ the result is PROTO-EQUAL with MSG."
       (assert-true (search "\\b\\f\\n\\r\\t\\u0001" printed))
       (assert-equality #'string= expected-str (pb:string-field reparsed))
       (assert-equal '("" "plain") (pb:string-fields reparsed))))
-  ;; Invalid Unicode escapes and unterminated JSON strings signal protobuf-error
-  (dolist (bad '("{\"stringField\":\"\\uD83D\"}"
-                 "{\"stringField\":\"\\uDC00\"}"
-                 "{\"stringField\":\"\\uD83D\\u0041\"}"
-                 "{\"stringField\":\"\\uD83D\\uDE00\"}"
-                 "{\"stringField\":\"\\u12G4\"}"
-                 "{\"stringField\":\"unterminated"))
+  ;; Invalid escapes, non-RFC-8259 string forms, and unescaped control chars signal protobuf-error
+  (dolist (bad (list "{\"stringField\":\"\\uD83D\"}"
+                     "{\"stringField\":\"\\uD83D\\n\"}"
+                     "{\"stringField\":\"\\uDC00\"}"
+                     "{\"stringField\":\"\\uD83D\\u0041\"}"
+                     "{\"stringField\":\"\\u12G4\"}"
+                     "{\"stringField\":\"\\x41\"}"
+                     "{\"stringField\":\"\\U0001F600\"}"
+                     "{\"stringField\":\"\\v\"}"
+                     "{\"stringField\":\"\\0\"}"
+                     "{\"stringField\":'single'}"
+                     "{\"stringField\":\"adjacent\" \"strings\"}"
+                     (format nil "{\"stringField\":\"raw~Cnewline\"}" #\Newline)
+                     (format nil "{\"stringField\":\"raw~Ctab\"}" #\Tab)
+                     "{\"stringField\":\"\\"
+                     "{\"stringField\":\"unterminated"))
     (assert-condition proto:protobuf-error
         (with-input-from-string (s bad)
           (proto:parse-json 'pb:text-format-test :stream s)))))
@@ -836,7 +853,10 @@ the result is PROTO-EQUAL with MSG."
     (assert-eql 77 (pb:int-field msg))
     (assert-condition proto:unknown-field-type
         (with-input-from-string (s json-with-unknowns)
-          (proto:parse-json 'pb:text-format-test :stream s :ignore-unknown-fields-p nil)))))
+          (proto:parse-json 'pb:text-format-test :stream s :ignore-unknown-fields-p nil)))
+    (assert-condition proto:protobuf-error
+        (with-input-from-string (s "{\"unknown\":'single'}")
+          (proto:parse-json 'pb:text-format-test :stream s :ignore-unknown-fields-p t)))))
 
 (deftest test-parse-json-extensions (json-suite)
   (let ((parsed (with-input-from-string

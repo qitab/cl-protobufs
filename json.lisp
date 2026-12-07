@@ -48,6 +48,14 @@
   (loop repeat count
         do (write-char #\Space stream)))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (#+sbcl sb-ext:defglobal #-sbcl defvar *json-escapes*
+    '((#\" . #\") (#\\ . #\\) (#\/ . #\/)
+      (#\b . #\Backspace) (#\f . #\Page)
+      (#\n . #\Newline) (#\r . #\Return)
+      (#\t . #\Tab))
+    "Alist mapping RFC 8259 JSON escape characters after '\\' to their decoded characters."))
+
 (defun write-json-escaped-string (value stream)
   "Write STRING VALUE to STREAM enclosed in double quotes with RFC 8259 JSON escaping."
   (declare (type string value)
@@ -64,15 +72,10 @@
           (when (i> i start)
             (write-string value stream :start start :end i))
           (setf start (i+ i 1))
-          (let ((repr (cdr (assoc ch '((#\" . "\\\"")
-                                       (#\\ . "\\\\")
-                                       (#\Backspace . "\\b")
-                                       (#\Page . "\\f")
-                                       (#\Newline . "\\n")
-                                       (#\Return . "\\r")
-                                       (#\Tab . "\\t"))))))
-            (cond (repr
-                   (write-string repr stream))
+          (let ((esc (car (rassoc ch '#.*json-escapes*))))
+            (cond (esc
+                   (write-char #\\ stream)
+                   (write-char esc stream))
                   (t
                    (let ((code (char-code ch)))
                      (write-string "\\u00" stream)
@@ -330,6 +333,85 @@ Parameters:
       (setf (proto-json-field-map msg-desc)
             (build-json-field-map msg-desc))))
 
+(defun unescape-json-chars (stream output)
+  "Read a JSON escape sequence after '\\' from STREAM and write character(s) to OUTPUT."
+  (declare (type stream stream output))
+  (let ((esc (read-char stream nil)))
+    (unless esc
+      (protobuf-error "End of stream reached while reading JSON escape at position ~D"
+                      (file-position stream)))
+    (let ((ch (cdr (assoc esc '#.*json-escapes*))))
+      (when ch
+        (write-char ch output)
+        (return-from unescape-json-chars)))
+    (unless (char= esc #\u)
+      (protobuf-error "Invalid JSON escape character ~S at position ~D"
+                      esc (file-position stream)))
+    (let ((code (read-fixed-hex-digits stream 4)))
+      (declare (type (unsigned-byte 16) code))
+      (cond ((<= #xD800 code #xDBFF)
+             (unless (and (eql (read-char stream nil) #\\)
+                          (eql (read-char stream nil) #\u))
+               (protobuf-error
+                "Unpaired UTF-16 high surrogate \\u~4,'0X at position ~D"
+                code (file-position stream)))
+             (let ((low (read-fixed-hex-digits stream 4)))
+               (declare (type (unsigned-byte 16) low))
+               (unless (<= #xDC00 low #xDFFF)
+                 (protobuf-error
+                  "Invalid UTF-16 low surrogate \\u~4,'0X after \\u~4,'0X at position ~D"
+                  low code (file-position stream)))
+               #.(if (>= char-code-limit #x110000)
+                     '(write-char
+                       (code-char (+ #x10000 (ash (- code #xD800) 10) (- low #xDC00)))
+                       output)
+                     '(progn
+                        (write-char (code-char code) output)
+                        (write-char (code-char low) output)))))
+            ((<= #xDC00 code #xDFFF)
+             (protobuf-error "Unpaired UTF-16 low surrogate \\u~4,'0X at position ~D"
+                             code (file-position stream)))
+            (t
+             (write-char (code-char code) output))))))
+
+(defun parse-json-string (stream)
+  "Parse an RFC 8259 double-quoted JSON string from STREAM and skip trailing whitespace."
+  (declare (type stream stream))
+  (let ((ch0 (read-char stream nil)))
+    (unless (eql ch0 #\")
+      (if ch0
+          (progn
+            (unread-char ch0 stream)
+            (protobuf-error "Expected '\"' to start JSON string, found ~S at position ~D"
+                            ch0 (file-position stream)))
+          (protobuf-error
+           "Unexpected end of stream while expecting JSON string at position ~D"
+           (file-position stream)))))
+  (prog1
+      (with-compact-output-to-string (s)
+        (loop for ch = (or (read-char stream nil)
+                           (protobuf-error
+                            "Unexpected end of stream while reading JSON string at position ~D"
+                            (file-position stream)))
+              until (char= ch #\")
+              do (cond ((char= ch #\\)
+                        (unescape-json-chars stream s))
+                       ((< (char-code ch) #x20)
+                        (protobuf-error
+                         "Unescaped control character ~S in JSON string at position ~D"
+                         ch (file-position stream)))
+                       (t
+                        (write-char ch s)))))
+    (skip-whitespace stream)))
+
+(defun expect-json-string (stream expected)
+  "Read a JSON string from STREAM and signal PROTOBUF-ERROR unless it equals EXPECTED."
+  (declare (type stream stream))
+  (let ((str (parse-json-string stream)))
+    (if (string= str expected)
+        str
+        (protobuf-error "No ~S found at position ~D" expected (file-position stream)))))
+
 (defun parse-json (type
                    &key (stream *standard-input*) ignore-unknown-fields-p)
   "Parses JSON text into a protobuf messsage of type TYPE.
@@ -362,7 +444,7 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
           (expect-char stream #\})
           (return-from parse-json-impl object)))
       (loop
-        (let* ((name (parse-string stream))
+        (let* ((name (parse-json-string stream))
                (field (gethash name field-map))
                (type (and field (proto-class field)))
                (slot (and field (proto-external-field-name field))))
@@ -458,7 +540,7 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
            (case type
              ((float) (parse-float stream))
              ((double-float) (parse-double stream :append-d0 t))
-             ((string) (parse-string stream))
+             ((string) (parse-json-string stream))
              ((boolean)
               (let ((token (parse-token stream)))
                 (cond ((string= token "true") t)
@@ -467,7 +549,7 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
                       ;; value to indicate a failure.
                       (t (values nil t)))))
              ((byte-vector)
-              (cl-base64:base64-string-to-usb8-array (parse-string stream)))
+              (cl-base64:base64-string-to-usb8-array (parse-json-string stream)))
              ((uint32 fixed32 uint64 fixed64)
               (if (eql (peek-char nil stream nil) #\")
                   (let (ret)
@@ -488,20 +570,22 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
            (with-recursion-depth-limit
              (parse-json-impl desc stream ignore-unknown-fields-p nil)))
           ((find-enum-descriptor type)
-           (multiple-value-bind (name type-parsed)
-               (parse-token-or-string stream)
+           (let* ((string-p (eql (peek-char nil stream nil) #\"))
+                  (name (if string-p
+                            (parse-json-string stream)
+                            (parse-token stream '(#\-)))))
              ;; special handling for well known enum NullValue.
              (when (eql type 'cl-protobufs.google.protobuf:null-value)
                (if (string= name "null")
                    (return-from parse-value-from-json :null-value)
                    (protobuf-error
-                     "~S is not a valid keyword for well-known enum NullValue" name)))
-             (if (eql type-parsed 'symbol)
-                 ;; If the parsed type is a symbol, then the enum was printed as an integer.
+                    "~S is not a valid keyword for well-known enum NullValue" name)))
+             (if string-p
+                 ;; String names a keyword, custom json-name, or integer.
+                 (enum-json-to-keyword type name)
+                 ;; Unquoted token is an integer enum value.
                  (let ((val (and name (parse-integer name :junk-allowed t))))
-                   (and val (enum-int-to-keyword type val)))
-                 ;; Otherwise, it is a string which names a keyword, custom json-name, or integer.
-                 (enum-json-to-keyword type name))))
+                   (and val (enum-int-to-keyword type val))))))
           ;; In the case of maps, return a list of key-value pairs.
           ((setf desc (find-map-descriptor type))
            (expect-char stream #\{)
@@ -512,7 +596,7 @@ SPLICED-P is true, then do not attempt to parse an opening bracket."
                (loop with pairs = ()
                      with key-type = (proto-key-type desc)
                      with val-type = (proto-value-type desc)
-                     for raw-key = (parse-string stream)
+                     for raw-key = (parse-json-string stream)
                      for key = (cond ((eql key-type 'string) raw-key)
                                      ((eql key-type 'boolean)
                                       (cond ((string= raw-key "true") t)
@@ -545,7 +629,11 @@ be either an array, object, or primitive."
   (case (peek-char nil stream nil)
     ((#\{) (skip-json-object stream))
     ((#\[) (skip-json-array stream))
-    (t (parse-token-or-string stream))))
+    ((#\") (parse-json-string stream))
+    (t
+     (unless (parse-token stream '(#\- #\+))
+       (protobuf-error "Unexpected JSON value at position ~D"
+                       (file-position stream))))))
 
 (defun skip-json-array (stream)
   "Skip a JSON array in STREAM."
@@ -564,7 +652,7 @@ be either an array, object, or primitive."
   (with-recursion-depth-limit
     (expect-char stream #\{)
     (unless (eql (peek-char nil stream nil) #\})
-      (loop do (parse-string stream)
+      (loop do (parse-json-string stream)
                (expect-char stream #\:)
                (skip-json-value stream)
                (if (eql (peek-char nil stream nil) #\,)
@@ -696,9 +784,9 @@ calls to PARSE-JSON-IMPL."
   (case type
     ((cl-protobufs.google.protobuf:any)
      (expect-char stream #\{)
-     (expect-token-or-string stream "url")
+     (expect-json-string stream "url")
      (expect-char stream #\:)
-     (let* ((type-url (parse-string stream))
+     (let* ((type-url (parse-json-string stream))
             (type (cl-protobufs.well-known-types::resolve-type-url type-url)))
        (expect-char stream #\,)
        (if (not (special-json-p type))
@@ -710,7 +798,7 @@ calls to PARSE-JSON-IMPL."
            ;; If URL names a well-known-type, then the next element in the object has key "VALUE",
            ;; and the value is the special JSON format. Parse that and close the object.
            (let (ret)
-             (expect-token-or-string stream "value")
+             (expect-json-string stream "value")
              (expect-char stream #\:)
              (setf ret (with-recursion-depth-limit
                          (parse-special-json type stream ignore-unknown-fields-p)))
@@ -718,7 +806,7 @@ calls to PARSE-JSON-IMPL."
              (cl-protobufs.well-known-types:pack-any ret)))))
 
     ((cl-protobufs.google.protobuf:timestamp)
-     (let* ((timestring (parse-string stream))
+     (let* ((timestring (parse-json-string stream))
             (timestamp (local-time:parse-rfc3339-timestring timestring)))
        (cl-protobufs.google.protobuf:make-timestamp
         :seconds (local-time:timestamp-to-unix timestamp)
@@ -769,7 +857,7 @@ calls to PARSE-JSON-IMPL."
     ;; Field masks are in the form \"camelCasePath1,path2,path3\". We need to first split,
     ;; then convert to proto field name format (lowercase, separated by underscore).
     ((cl-protobufs.google.protobuf:field-mask)
-     (let ((camel-case-paths (split-string (parse-string stream)
+     (let ((camel-case-paths (split-string (parse-json-string stream)
                                                        :separators '(#\,))))
        (cl-protobufs.google.protobuf:make-field-mask
         :paths (mapcar (lambda (path) (nstring-downcase (uncamel-case path #\_)))
@@ -781,7 +869,7 @@ calls to PARSE-JSON-IMPL."
        (expect-char stream #\})
        (return-from parse-special-json (cl-protobufs.google.protobuf:make-struct)))
      (loop with ret = (cl-protobufs.google.protobuf:make-struct)
-           for key = (parse-string stream)
+           for key = (parse-json-string stream)
            do (expect-char stream #\:)
               (setf (cl-protobufs.google.protobuf:struct.fields-gethash key ret)
                     (parse-special-json 'cl-protobufs.google.protobuf:value
@@ -819,7 +907,7 @@ calls to PARSE-JSON-IMPL."
                (with-recursion-depth-limit
                  (parse-special-json 'cl-protobufs.google.protobuf:list-value
                                      stream ignore-unknown-fields-p))))
-       ((#\") (cl-protobufs.google.protobuf:make-value :string-value (parse-string stream)))
+       ((#\") (cl-protobufs.google.protobuf:make-value :string-value (parse-json-string stream)))
        ((#\t)
         (expect-token-or-string stream "true")
         (cl-protobufs.google.protobuf:make-value :bool-value t))
