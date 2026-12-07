@@ -8,6 +8,8 @@ syntax = "proto2";
 
 package test_proto;
 
+import "proto2-descriptor-extensions.proto"; // descriptor extension
+
 enum TextEnumValues {
   NONE = 0;
   TWENTY_ONE = 21;
@@ -63,4 +65,14 @@ message ExtendTest {
 
 extend ExtendTest {
   optional string ext_field = 100;
+  repeated int32 ext_vector = 101 [packed = true, (lisp_container) = VECTOR];
 }
+
+message JsonVectorMapTest {
+  repeated int32 vector_ints = 1 [packed = true, (lisp_container) = VECTOR];
+  map<bool, string> bool_map = 2;
+  map<uint32, string> uint_map = 3;
+  map<string, TextFormatTest.NestedMessage1> msg_map = 4;
+  map<string, bool> str_bool_map = 5;
+}
+

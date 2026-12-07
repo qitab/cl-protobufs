@@ -678,3 +678,226 @@ the result is PROTO-EQUAL with MSG."
     (assert-true (parse-str 'pb:text-format-test
                             (make-nested-message-json 100)))))
 
+(deftest test-json-integer-boundaries (json-suite)
+  ;; Zero, negative zero, scientific-notation double, and 32/64-bit boundaries
+  (let ((zero-msg (with-input-from-string
+                      (s "{\"intField\":0,\"sintField\":\"-0\",\"uintField\":\"0\",\"int64Field\":0,\"sint64Field\":\"-0\",\"doubleField\":1.5e10}")
+                    (proto:parse-json 'pb:text-format-test :stream s))))
+    (assert-eql 0 (pb:int-field zero-msg))
+    (assert-eql 0 (pb:sint-field zero-msg))
+    (assert-eql 0 (pb:uint-field zero-msg))
+    (assert-eql 0 (pb:int64-field zero-msg))
+    (assert-eql 0 (pb:sint64-field zero-msg))
+    (assert-eql 1.5d10 (pb:double-field zero-msg)))
+  (let ((min-msg (with-input-from-string
+                     (s "{\"intField\":-2147483648,\"sintField\":\"-2147483648\",\"int64Field\":\"-9223372036854775808\",\"sint64Field\":-9223372036854775808}")
+                   (proto:parse-json 'pb:text-format-test :stream s)))
+        (max-msg (with-input-from-string
+                     (s "{\"intField\":\"2147483647\",\"sintField\":2147483647,\"uintField\":4294967295,\"int64Field\":\"9223372036854775807\",\"sint64Field\":9223372036854775807}")
+                   (proto:parse-json 'pb:text-format-test :stream s))))
+    (assert-eql -2147483648 (pb:int-field min-msg))
+    (assert-eql -2147483648 (pb:sint-field min-msg))
+    (assert-eql -9223372036854775808 (pb:int64-field min-msg))
+    (assert-eql -9223372036854775808 (pb:sint64-field min-msg))
+    (assert-eql 2147483647 (pb:int-field max-msg))
+    (assert-eql 2147483647 (pb:sint-field max-msg))
+    (assert-eql 4294967295 (pb:uint-field max-msg))
+    (assert-eql 9223372036854775807 (pb:int64-field max-msg))
+    (assert-eql 9223372036854775807 (pb:sint64-field max-msg))
+    (json-roundtrip min-msg :pretty-print-p nil)
+    (json-roundtrip max-msg :pretty-print-p nil))
+  ;; 64-bit wrapper boundaries including uint64 max (18446744073709551615)
+  (let ((i64-min (google:make-int64-value :value -9223372036854775808))
+        (i64-max (google:make-int64-value :value 9223372036854775807))
+        (u64-max (google:make-u-int64-value :value 18446744073709551615)))
+    (assert-equality #'string=
+                     "\"-9223372036854775808\""
+                     (with-output-to-string (s)
+                       (proto:print-json i64-min :stream s :pretty-print-p nil)))
+    (assert-equality #'string=
+                     "\"9223372036854775807\""
+                     (with-output-to-string (s)
+                       (proto:print-json i64-max :stream s :pretty-print-p nil)))
+    (assert-equality #'string=
+                     "\"18446744073709551615\""
+                     (with-output-to-string (s)
+                       (proto:print-json u64-max :stream s :pretty-print-p nil)))
+    (let ((parsed-i64-min (with-input-from-string (s "\"-9223372036854775808\"")
+                            (proto:parse-json 'google:int64-value :stream s)))
+          (parsed-i64-max (with-input-from-string (s "\"9223372036854775807\"")
+                            (proto:parse-json 'google:int64-value :stream s)))
+          (parsed-u64-q (with-input-from-string (s "\"18446744073709551615\"")
+                          (proto:parse-json 'google:u-int64-value :stream s)))
+          (parsed-u64-u (with-input-from-string (s "18446744073709551615")
+                          (proto:parse-json 'google:u-int64-value :stream s))))
+      (assert-eql -9223372036854775808 (google:value parsed-i64-min))
+      (assert-eql 9223372036854775807 (google:value parsed-i64-max))
+      (assert-eql 18446744073709551615 (google:value parsed-u64-q))
+      (assert-eql 18446744073709551615 (google:value parsed-u64-u))))
+  ;; Negative value for unsigned field signals protobuf-error
+  (assert-condition proto:protobuf-error
+      (with-input-from-string (s "{\"uintField\": -1}")
+        (proto:parse-json 'pb:text-format-test :stream s))))
+
+(deftest test-json-string-escapes-and-roundtrip (json-suite)
+  (let* ((json-input "{\"stringField\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0001\\u0041\\u4e2d\",\"stringFields\":[\"\",\"plain\"]}")
+         (parsed (with-input-from-string (s json-input)
+                   (proto:parse-json 'pb:text-format-test :stream s)))
+         (expected-str (concatenate 'string
+                                    "\"\\/"
+                                    (string #\Backspace)
+                                    (string #\Page)
+                                    (string #\Newline)
+                                    (string #\Return)
+                                    (string #\Tab)
+                                    (string (code-char 1))
+                                    "A中")))
+    (assert-equality #'string= expected-str (pb:string-field parsed))
+    (assert-equal '("" "plain") (pb:string-fields parsed))
+    ;; Verify RFC 8259 control-char and quote/backslash escaping in print-json + roundtrip
+    (let* ((printed (with-output-to-string (s)
+                      (proto:print-json parsed :stream s :pretty-print-p nil)))
+           (reparsed (with-input-from-string (s printed)
+                       (proto:parse-json 'pb:text-format-test :stream s))))
+      (assert-true (search "\\\"\\\\/" printed))
+      (assert-true (search "\\b\\f\\n\\r\\t\\u0001" printed))
+      (assert-equality #'string= expected-str (pb:string-field reparsed))
+      (assert-equal '("" "plain") (pb:string-fields reparsed))))
+  ;; Invalid Unicode escapes and unterminated JSON strings signal protobuf-error
+  (dolist (bad '("{\"stringField\":\"\\uD83D\"}"
+                 "{\"stringField\":\"\\uDC00\"}"
+                 "{\"stringField\":\"\\uD83D\\u0041\"}"
+                 "{\"stringField\":\"\\uD83D\\uDE00\"}"
+                 "{\"stringField\":\"\\u12G4\"}"
+                 "{\"stringField\":\"unterminated"))
+    (assert-condition proto:protobuf-error
+        (with-input-from-string (s bad)
+          (proto:parse-json 'pb:text-format-test :stream s)))))
+
+(deftest test-json-empty-containers-and-unknown-fields (json-suite)
+  ;; Empty message {}, empty repeated array [], empty map {}
+  (let ((empty-msg (with-input-from-string (s "{}")
+                     (proto:parse-json 'pb:text-format-test :stream s)))
+        (ws-empty-msg (with-input-from-string (s "{   }")
+                        (proto:parse-json 'pb:text-format-test :stream s)))
+        (containers-msg (with-input-from-string
+                            (s "{\"stringFields\":[],\"repeatedMessage\":[],\"mapField\":{},\"oneLevelNesting\":{}}")
+                          (proto:parse-json 'pb:text-format-test :stream s))))
+    (assert-equality #'string=
+                     "{}"
+                     (with-output-to-string (s)
+                       (proto:print-json empty-msg :stream s :pretty-print-p nil)))
+    (assert-false (pb:text-format-test.has-int-field ws-empty-msg))
+    (assert-equal '() (pb:string-fields containers-msg))
+    (assert-equal '() (pb:repeated-message containers-msg))
+    (assert-eql 0 (hash-table-count (pb:map-field containers-msg)))
+    (assert-true (pb:text-format-test.has-one-level-nesting containers-msg))
+    (json-roundtrip containers-msg :pretty-print-p nil))
+  ;; :vector repeated field adjustability/fill-pointer and bool/uint32 map keys
+  (let ((vm (pb:make-json-vector-map-test)))
+    (pb:push-vector-ints 10 vm)
+    (pb:push-vector-ints 20 vm)
+    (setf (pb:json-vector-map-test.bool-map-gethash t vm) "yes"
+          (pb:json-vector-map-test.bool-map-gethash nil vm) "no"
+          (pb:json-vector-map-test.uint-map-gethash 4294967295 vm) "max-u32")
+    (let* ((printed (with-output-to-string (s)
+                      (proto:print-json vm :stream s :pretty-print-p nil)))
+           (parsed (with-input-from-string (s printed)
+                     (proto:parse-json 'pb:json-vector-map-test :stream s))))
+      (assert-true (proto:proto-equal vm parsed))
+      (let ((vec (pb:vector-ints parsed)))
+        (assert-true (adjustable-array-p vec))
+        (assert-true (array-has-fill-pointer-p vec))
+        (pb:push-vector-ints 30 parsed)
+        (assert-eql 30 (vector-pop vec))
+        (assert-equalp #(10 20) vec))
+      (assert-equal (values "yes" t) (pb:json-vector-map-test.bool-map-gethash t parsed))
+      (assert-equal (values "no" t) (pb:json-vector-map-test.bool-map-gethash nil parsed))
+      (assert-equal (values "max-u32" t)
+                    (pb:json-vector-map-test.uint-map-gethash 4294967295 parsed))))
+  (assert-condition proto:protobuf-error
+      (with-input-from-string (s "{\"boolMap\":{\"maybe\":\"v\"}}")
+        (proto:parse-json 'pb:json-vector-map-test :stream s)))
+  (assert-condition proto:protobuf-error
+      (with-input-from-string (s "{\"uintMap\":{\"-1\":\"v\"}}")
+        (proto:parse-json 'pb:json-vector-map-test :stream s)))
+  ;; Empty well-known Struct {} and ListValue []
+  (let ((empty-struct (with-input-from-string (s "{}")
+                        (proto:parse-json 'google:struct :stream s)))
+        (empty-list (with-input-from-string (s "[]")
+                      (proto:parse-json 'google:list-value :stream s))))
+    (assert-eql 0 (hash-table-count (google:fields empty-struct)))
+    (assert-equal '() (google:list-value.values empty-list)))
+  ;; Unknown JSON fields: ignored when :ignore-unknown-fields-p t, error when nil
+  (let* ((json-with-unknowns
+          "{\"unknownEmptyObj\":{},\"unknownEmptyArr\":[],\"unknownNested\":{\"a\":[1,true,null,\"x\\\"y\",{}]},\"intField\":77,\"unknownTrailing\":false}")
+         (msg (with-input-from-string (s json-with-unknowns)
+                (proto:parse-json 'pb:text-format-test :stream s :ignore-unknown-fields-p t))))
+    (assert-eql 77 (pb:int-field msg))
+    (assert-condition proto:unknown-field-type
+        (with-input-from-string (s json-with-unknowns)
+          (proto:parse-json 'pb:text-format-test :stream s :ignore-unknown-fields-p nil)))))
+
+(deftest test-parse-json-extensions (json-suite)
+  (let ((parsed (with-input-from-string
+                    (s "{\"intField\":7,\"extField\":\"ext-val\",\"extVector\":[10,20]}")
+                  (proto:parse-json 'pb:extend-test :stream s))))
+    (assert-eql 7 (pb:int-field parsed))
+    (assert-true (proto:has-extension parsed 'pb:ext-field))
+    (assert-equality #'string= "ext-val" (proto:get-extension parsed 'pb:ext-field))
+    (assert-true (proto:has-extension parsed 'pb:ext-vector))
+    (let ((vec (proto:get-extension parsed 'pb:ext-vector)))
+      (assert-true (adjustable-array-p vec))
+      (assert-true (array-has-fill-pointer-p vec))
+      (assert-equalp #(10 20) vec)))
+  (let ((empty-vec (with-input-from-string (s "{\"extVector\":[]}")
+                     (proto:parse-json 'pb:extend-test :stream s))))
+    (assert-true (proto:has-extension empty-vec 'pb:ext-vector))
+    (assert-equalp #() (proto:get-extension empty-vec 'pb:ext-vector))))
+
+(deftest test-json-map-edge-cases (json-suite)
+  ;; String map keys with quotes, backslashes, and control characters roundtrip
+  (let* ((key (concatenate 'string "a\"b\\c" (string #\Newline) (string (code-char 1))))
+         (msg (pb:make-json-vector-map-test)))
+    (setf (pb:json-vector-map-test.str-bool-map-gethash key msg) t)
+    (let* ((printed (with-output-to-string (s)
+                      (proto:print-json msg :stream s :pretty-print-p nil)))
+           (parsed (with-input-from-string (s printed)
+                     (proto:parse-json 'pb:json-vector-map-test :stream s))))
+      (assert-true (search "\"a\\\"b\\\\c\\n\\u0001\":true" printed))
+      (assert-equal (values t t)
+                    (pb:json-vector-map-test.str-bool-map-gethash key parsed))))
+  ;; :ignore-unknown-fields-p forwarded into map<..., Message> values
+  (let* ((json "{\"msgMap\":{\"k\":{\"intField\":5,\"extraField\":99}}}")
+         (parsed (with-input-from-string (s json)
+                   (proto:parse-json 'pb:json-vector-map-test :stream s
+                                     :ignore-unknown-fields-p t))))
+    (assert-eql 5 (pb:int-field (pb:json-vector-map-test.msg-map-gethash "k" parsed)))
+    (assert-condition proto:unknown-field-type
+        (with-input-from-string (s json)
+          (proto:parse-json 'pb:json-vector-map-test :stream s
+                            :ignore-unknown-fields-p nil))))
+  ;; Invalid map value propagates error instead of inserting NIL
+  (assert-condition proto:unknown-field-type
+      (with-input-from-string (s "{\"strBoolMap\":{\"k\":123}}")
+        (proto:parse-json 'pb:json-vector-map-test :stream s)))
+  ;; Duplicate map keys use last-writer-wins
+  (let ((dup (with-input-from-string
+                 (s "{\"boolMap\":{\"true\":\"first\",\"true\":\"second\"}}")
+               (proto:parse-json 'pb:json-vector-map-test :stream s))))
+    (assert-equal (values "second" t)
+                  (pb:json-vector-map-test.bool-map-gethash t dup)))
+  ;; Integer map keys: Unicode escapes work; out-of-range, whitespace, hex, and -0 fail
+  (let ((esc (with-input-from-string (s "{\"uintMap\":{\"\\u0031\":\"one\"}}")
+               (proto:parse-json 'pb:json-vector-map-test :stream s))))
+    (assert-equal (values "one" t)
+                  (pb:json-vector-map-test.uint-map-gethash 1 esc)))
+  (dolist (bad '("{\"uintMap\":{\"4294967296\":\"overflow\"}}"
+                 "{\"uintMap\":{\"-0\":\"neg-zero\"}}"
+                 "{\"uintMap\":{\" 1\":\"space\"}}"
+                 "{\"uintMap\":{\"0x10\":\"hex\"}}"))
+    (assert-condition proto:protobuf-error
+        (with-input-from-string (s bad)
+          (proto:parse-json 'pb:json-vector-map-test :stream s)))))
+
+
