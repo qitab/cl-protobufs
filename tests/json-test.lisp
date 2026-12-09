@@ -945,3 +945,51 @@ the result is PROTO-EQUAL with MSG."
     (assert-equality #'string= "ext-val" (proto:get-extension ext-camel 'pb:ext-field))
     (assert-true (proto:has-extension ext-snake 'pb:ext-field))
     (assert-equality #'string= "ext-val" (proto:get-extension ext-snake 'pb:ext-field))))
+
+(deftest test-json-wkt-string-escaping (json-suite)
+  ;; Any type_url with quotes, backslashes, and control characters must be RFC 8259 escaped.
+  (let* ((inner (google:make-string-value :value "ok"))
+         (evil-url (concatenate 'string
+                                "a\",\"admin\":true,\\\"x\\\""
+                                (string #\Newline)
+                                (string (code-char 1))
+                                "/google.protobuf.StringValue"))
+         (any (google:make-any :type-url evil-url
+                               :value (proto:serialize-to-bytes inner))))
+    (dolist (pretty-p '(nil t))
+      (let* ((printed (with-output-to-string (s)
+                        (proto:print-json any :stream s :pretty-print-p pretty-p)))
+             (reparsed (with-input-from-string (s printed)
+                         (proto:parse-json 'google:any :stream s)))
+             (unpacked (wkt:unpack-any reparsed)))
+        (assert-true (search "\\\"admin\\\":true" printed))
+        (assert-true (search "\\n\\u0001/google.protobuf.StringValue" printed))
+        (assert-equality #'string= "ok" (google:string-value.value unpacked)))))
+  ;; FieldMask paths with quotes, backslashes, and control characters must be RFC 8259 escaped.
+  (let* ((bad-path (concatenate 'string
+                                "a\"b\\c"
+                                (string #\Newline)
+                                (string (code-char 1))))
+         (fm (google:make-field-mask :paths (list bad-path "user.display_name")))
+         (printed (with-output-to-string (s)
+                    (proto:print-json fm :stream s :pretty-print-p nil)))
+         (decoded (with-input-from-string (s printed)
+                    (cl-protobufs.implementation::parse-json-string s))))
+    (assert-equality #'string= "\"a\\\"b\\\\c\\n\\u0001,user.displayName\"" printed)
+    (assert-equality #'string= (concatenate 'string bad-path ",user.displayName") decoded)))
+
+(deftest test-custom-enum-json-escaping (json-suite)
+  (let* ((expected-json "\"a\\\"b\\\\c\\nd\\te\\u0001\"")
+         (msg (custom-pb:make-custom-json-message :enum-field :custom-json-enum-escaped))
+         (printed (with-output-to-string (s)
+                    (proto:print-json msg :stream s :pretty-print-p nil)))
+         (reparsed (with-input-from-string (s printed)
+                     (proto:parse-json 'custom-pb:custom-json-message :stream s))))
+    (assert-equality #'string=
+                     expected-json
+                     (proto:enum-keyword-to-json 'custom-pb:custom-json-enum
+                                                 :custom-json-enum-escaped))
+    (assert-equality #'string=
+                     (concatenate 'string "{\"enumField\":" expected-json "}")
+                     printed)
+    (assert-eql :custom-json-enum-escaped (custom-pb:enum-field reparsed))))

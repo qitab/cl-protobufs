@@ -380,7 +380,8 @@ as well as type. VALUE-DESCRIPTORS is a list of enum-value-descriptor objects."
                    for enum = (enum-value-descriptor-name desc)
                    for json-name = (or (enum-value-descriptor-json-name desc)
                                        (enum-name->proto enum))
-                   collect `(,enum ,(format nil "\"~A\"" json-name)))))
+                   collect `(,enum ,(with-output-to-string (s)
+                                      (write-json-escaped-string json-name s))))))
        (defun ,json2key (name)
          (declare (type string name))
          (values

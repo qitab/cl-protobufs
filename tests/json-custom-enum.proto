@@ -17,6 +17,7 @@ enum CustomJsonEnum {
   CUSTOM_JSON_ENUM_ORIGINAL = 3;
   CUSTOM_JSON_ENUM_EMPTY = 4 [(.pb.enumvalue.json).string = ""];
   CUSTOM_JSON_ENUM_NUM = 5 [(.pb.enumvalue.json).string = "5"];
+  CUSTOM_JSON_ENUM_ESCAPED = 6 [(.pb.enumvalue.json).string = "a\"b\\c\nd\te\x01"];
 }
 
 message CustomJsonMessage {

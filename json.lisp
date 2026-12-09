@@ -48,43 +48,6 @@
   (loop repeat count
         do (write-char #\Space stream)))
 
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (#+sbcl sb-ext:defglobal #-sbcl defvar *json-escapes*
-    '((#\" . #\") (#\\ . #\\) (#\/ . #\/)
-      (#\b . #\Backspace) (#\f . #\Page)
-      (#\n . #\Newline) (#\r . #\Return)
-      (#\t . #\Tab))
-    "Alist mapping RFC 8259 JSON escape characters after '\\' to their decoded characters."))
-
-(defun write-json-escaped-string (value stream)
-  "Write STRING VALUE to STREAM enclosed in double quotes with RFC 8259 JSON escaping."
-  (declare (type string value)
-           (type stream stream))
-  (write-char #\" stream)
-  (let ((len (length value))
-        (start 0))
-    (declare (type fixnum len start))
-    (dotimes (i len)
-      (let ((ch (char value i)))
-        (when (or (char= ch #\")
-                  (char= ch #\\)
-                  (< (char-code ch) 32))
-          (when (i> i start)
-            (write-string value stream :start start :end i))
-          (setf start (i+ i 1))
-          (let ((esc (car (rassoc ch '#.*json-escapes*))))
-            (cond (esc
-                   (write-char #\\ stream)
-                   (write-char esc stream))
-                  (t
-                   (let ((code (char-code ch)))
-                     (write-string "\\u00" stream)
-                     (write-char (char-downcase (digit-char (ash code -4) 16)) stream)
-                     (write-char (char-downcase (digit-char (logand code #xf) 16)) stream))))))))
-    (when (i< start len)
-      (write-string value stream :start start :end len)))
-  (write-char #\" stream))
-
 (defun print-json (object &key (pretty-print-p t) (stream *standard-output*)
                           (camel-case-p t) (numeric-enums-p nil))
   "Prints a protocol buffer message to a stream in JSON format. The parameters
@@ -265,7 +228,7 @@ rather than its name."
                                                                :junk-allowed t)))))))
               (if int-val
                   (princ int-val stream)
-                  (format stream "\"~A\"" (the string (enum-name->proto value)))))))))
+                  (write-json-escaped-string (the string (enum-name->proto value)) stream)))))))
 
 (defun print-map-to-json (value map-descriptor indent stream camel-case-p numeric-enums-p)
   "Print a map type to JSON.
@@ -686,10 +649,11 @@ PRINT-JSON-IMPL for any types."
     ((cl-protobufs.google.protobuf:any)
      (let ((url (cl-protobufs.google.protobuf:any.type-url object))
            (packed-message (cl-protobufs.well-known-types:unpack-any object)))
-       (format stream "{")
-       (if indent
-           (format stream "~%~V,0T\"url\": \"~A\"" (+ indent 2) url)
-           (format stream "\"url\": \"~A\"" url))
+       (write-char #\{ stream)
+       (when indent
+         (write-newline-and-indent stream (+ indent 2)))
+       (write-string "\"url\": " stream)
+       (write-json-escaped-string url stream)
        (if (special-json-p (type-of packed-message))
            ;; special handling for nested special json mapping within an ANY.
            (progn
@@ -728,9 +692,14 @@ PRINT-JSON-IMPL for any types."
        (format stream "\"~D.~V,VDs\"" seconds 9 #\0 (abs nanos))))
     ((cl-protobufs.google.protobuf:field-mask)
      (let ((paths (cl-protobufs.google.protobuf:field-mask.paths object)))
-       (format stream "\"~{~a~^,~}\"" (mapcar (lambda (name)
-                                            (camel-case-but-one name '(#\_)))
-                                              paths))))
+       (write-json-escaped-string
+        (with-compact-output-to-string (s)
+          (loop for first-p = t then nil
+                for name in paths
+                do (unless first-p
+                     (write-char #\, s))
+                   (write-string (camel-case-but-one name '(#\_)) s)))
+        stream)))
     ((cl-protobufs.google.protobuf:struct)
      (let ((field (%find-field-descriptor (find-message-descriptor type)
                                           'cl-protobufs.google.protobuf::%fields)))
