@@ -739,6 +739,32 @@ Paramaters:
            (make-bytes #x12 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x80 #x01)
            1 string-tag)))))
 
+(deftest test-skip-element-fixed-bounds (wire-format-suite)
+  (let ((fixed32-tag (pi::make-wire-tag pi::$wire-type-32bit 4))
+        (fixed64-tag (pi::make-wire-tag pi::$wire-type-64bit 5)))
+    (flet ((make-bytes (&rest octets)
+             (make-array (length octets)
+                         :element-type '(unsigned-byte 8)
+                         :initial-contents octets)))
+      ;; Exact-fit 32-bit and 64-bit fields succeed.
+      (assert-eql 4 (pi::skip-element (make-bytes 1 2 3 4) 0 fixed32-tag))
+      (assert-eql 8 (pi::skip-element (make-bytes 1 2 3 4 5 6 7 8) 0 fixed64-tag))
+      ;; Truncated at buffer end.
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3) 0 fixed32-tag))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3 4 5 6 7) 0 fixed64-tag))
+      ;; Explicit limit < (length buffer) is enforced.
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3 4) 0 fixed32-tag 3))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3 4 5 6 7 8) 0 fixed64-tag 7))
+      ;; Oversized limit > (length buffer) is clamped to (length buffer).
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3) 0 fixed32-tag (- array-dimension-limit 2)))
+      (assert-condition protobuf-error
+          (pi::skip-element (make-bytes 1 2 3 4 5 6 7) 0 fixed64-tag (- array-dimension-limit 2))))))
+
 (deftest test-call-with-each-block (wire-format-suite)
   (flet ((collect-blocks (compact-buf)
            (let ((result (make-array 0 :element-type '(unsigned-byte 8)

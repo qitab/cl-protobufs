@@ -1345,8 +1345,12 @@
                            len (i- bound idx)))
          (i+ idx len)))
       ((#.$wire-type-32bit)
+       (when (i< (i- bound index) 4)
+         (protobuf-error "Truncated 32-bit field while skipping: reached limit ~D" bound))
        (i+ index 4))
       ((#.$wire-type-64bit)
+       (when (i< (i- bound index) 8)
+         (protobuf-error "Truncated 64-bit field while skipping: reached limit ~D" bound))
        (i+ index 8))
       ((#.$wire-type-start-group)
        (with-recursion-depth-limit
