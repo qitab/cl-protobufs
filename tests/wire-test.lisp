@@ -149,7 +149,8 @@ Paramaters:
   ;; We're reading a number that doesn't fit in 32 bits.  We decode this as the low 32 bits.
   (verify-encode-decode nil #'decode-uint32
                         '((#x0 (#x80 #x80 #x80 #x80 #x10))
-                          (#x1 (#x81 #x80 #x80 #x80 #x10))))
+                          (#x1 (#x81 #x80 #x80 #x80 #x10))
+                          (#xffffffff (#xff #xff #xff #xff #xff #xff #xff #xff #xff #x01))))
   (verify-encode-decode nil
                         #'decode-int32
                         '((#x0 (#x00))
@@ -462,8 +463,8 @@ Paramaters:
                        (pi::deserialize-packed type bytes tag-end)
                      (assert-eql (length bytes) end-idx)
                      (assert-equalp values decoded))))))))
-    ;; int32: 0 (1 byte), 1 (1 byte), 128 (2 bytes), -1 (5 bytes via 32-bit ldb in encode-uint32)
-    (verify-packed 'pi::int32 '(0 1 128 -1) 1 (+ 1 1 2 5))
+    ;; int32: 0 (1 byte), 1 (1 byte), 128 (2 bytes), -1 (10 bytes, sign-extended)
+    (verify-packed 'pi::int32 '(0 1 128 -1) 1 (+ 1 1 2 10))
     ;; uint32: 0 (1), 127 (1), 128 (2), #xffffffff (5)
     (verify-packed 'pi::uint32 '(0 127 128 #xffffffff) 2 (+ 1 1 2 5))
     ;; int64: 0 (1), -1 (10), #x100000000 (5)
@@ -548,7 +549,15 @@ Paramaters:
       (multiple-value-bind (decoded-undef end-idx)
           (pi::deserialize-enum descriptors bytes 0)
         (assert-eql 10 end-idx)
-        (assert-eql -1 decoded-undef)))
+        (assert-eql -1 decoded-undef))
+      ;; Serializing a negative enum value writes the same 10-byte varint
+      (let* ((tag (pi::make-wire-tag pi::$wire-type-varint 4))
+             (enum-buf (make-octet-buffer 32))
+             (size (pi::serialize-enum :neg-one neg-descriptors tag enum-buf)))
+        (assert-eql 11 size)
+        (assert-equalp (concatenate 'vector #(#x20) bytes)
+                       (concatenate-blocks (compactify-blocks enum-buf))))
+      (assert-eql 10 (pi::packed-enum-size '(:neg-one) neg-descriptors)))
     ;; 4. Packed enum size, serialization, and deserialization
     (assert-eql 0 (pi::packed-enum-size '() descriptors))
     (assert-eql 0 (pi::packed-enum-size #() descriptors))

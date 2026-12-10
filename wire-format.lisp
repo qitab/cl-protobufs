@@ -126,9 +126,10 @@
     (i+
      (encode-uint32 tag buffer)
      (ecase type
-       ((int32 uint32) (encode-uint32 (ldb (byte 32 0) val) buffer))
+       (uint32         (encode-uint32 (ldb (byte 32 0) val) buffer))
        (uint64         (encode-uint64 val buffer))
-       (int64          (encode-int64 val buffer))
+       ;; Negative int32 values are sign-extended to a ten-byte varint.
+       ((int32 int64)  (encode-int64 val buffer))
        (sint32         (encode-uint32 (zig-zag-encode32 val) buffer))
        (sint64         (encode-uint64 (zig-zag-encode64 val) buffer))
        (fixed32        (encode-fixed32 val buffer))
@@ -148,7 +149,7 @@
        (case (second type)
          (uint32   `(encode-uint32 ,val ,buffer))
          (uint64   `(encode-uint64 ,val ,buffer))
-         (int32    `(encode-uint32 (ldb (byte 32 0) ,val) ,buffer))
+         (int32    `(encode-int64 ,val ,buffer))
          (int64    `(encode-int64 ,val ,buffer))
          (sint32   `(encode-uint32 (zig-zag-encode32 ,val) ,buffer))
          (sint64   `(encode-uint64 (zig-zag-encode64 ,val) ,buffer))
@@ -168,7 +169,7 @@
   (ecase type
     (uint32   #'encode-uint32)
     (uint64   #'encode-uint64)
-    (int32    (lambda (val b) (encode-uint32 (ldb (byte 32 0) val) b)))
+    (int32    #'encode-int64)
     (int64    #'encode-int64)
     ;; FIXME: should bury the zigzag algorithm into a specialized encoder.
     ;; Now we're consing bignums to pass to encode-uint64.
@@ -283,8 +284,9 @@
            (type (unsigned-byte 32) tag))
   (locally (declare #.$optimize-serialization)
     (let ((val (find-enum-value name value-descriptors)))
-      (declare (type (unsigned-byte 32) val))
-      (i+ (encode-uint32 tag buffer) (encode-uint32 val buffer)))))
+      (declare (type (signed-byte 32) val))
+      ;; Enums are encoded like int32: negative values take ten bytes.
+      (i+ (encode-uint32 tag buffer) (encode-int64 val buffer)))))
 
 (defun serialize-packed-enum (names value-descriptors index buffer)
   "Serializes protobuf enum values corresponding to NAMES (keyword symbols)
@@ -305,8 +307,8 @@
       (map nil
            (lambda (name)
              (let ((val (find-enum-value name value-descriptors)))
-               (declare (type (unsigned-byte 32) val))
-               (iincf sum (encode-uint32 (ldb (byte 32 0) val) buffer))))
+               (declare (type (signed-byte 32) val))
+               (iincf sum (encode-int64 val buffer))))
            names)
       (assert (= sum payload-len))
       (i+ tag-len prefix-len payload-len))))
@@ -436,8 +438,9 @@
          (declare #.$optimize-serialization)
          (multiple-value-bind (val new-index)
              (decode-varint buffer index)
+           ;; Use LDB, not ILDB: a ten-byte varint may not be a fixnum.
            ,(when (= bits 32)
-              `(setf val (ildb (byte ,bits 0) val)))
+              `(setf val (ldb (byte ,bits 0) val)))
            (values val new-index)))
        (declaim (ftype (function ((simple-array (unsigned-byte 8) (*)) array-index)
                                  (values (signed-byte ,bits) array-index))
@@ -456,6 +459,10 @@
          (multiple-value-bind (val new-index)
              (decode-varint buffer index)
            (declare (type array-index new-index))
+           ;; A negative int32 may be written as five or ten bytes; keep the
+           ;; low 32 bits of either.
+           ,(when (= bits 32)
+              `(setf val (ldb (byte ,bits 0) val)))
            (if (i= (ldb (byte 1 ,(1- bits)) val) 1)
                (values (the (signed-byte ,bits) (logior val ,(ash -1 bits))) new-index)
                (values val new-index))))
@@ -891,8 +898,9 @@
       (map nil
            (lambda (val)
              (iincf sum (ecase type
-                          ((int32 uint32) (length32 val))
-                          ((int64 uint64) (length64 val))
+                          ((uint32) (length32 val))
+                          ;; Negative int32 values take ten bytes, as int64.
+                          ((int32 int64 uint64) (length64 val))
                           ((sint32) (length32 (zig-zag-encode32 val)))
                           ((sint64) (length64 (zig-zag-encode64 val)))
                           ((fixed32 sfixed32) 4)
@@ -908,7 +916,7 @@
                                     &optional (vectorp nil vectorp-p))
   (let ((size-form
           (case type
-            (int32  `(length32 val))
+            (int32  `(length64 val))
             (int64  `(length64 val))
             (uint32 `(length32 val))
             (uint64 `(length64 val))
@@ -937,7 +945,7 @@
     (map nil
          (lambda (name)
            (let ((val (find-enum-value name value-descriptors)))
-             (iincf sum (length32 (ldb (byte 32 0) val)))))
+             (iincf sum (length64 val))))
          names)
     sum))
 
