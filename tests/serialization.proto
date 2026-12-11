@@ -259,3 +259,19 @@ message BuyCarRequest {
 message BuyCarResponse {
   optional uint32 price = 1;
 }
+
+enum SignedEnum {
+  SIGNED_NEG = -2;
+  SIGNED_ZERO = 0;
+  SIGNED_POS = 1;
+}
+
+// Negative int32 and enum values are sign-extended to ten-byte varints.
+message NegativeInt32 {
+  optional int32 int_value = 1;
+  repeated int32 ints = 2;
+  repeated int32 packed_ints = 3 [packed = true];
+  optional SignedEnum sign = 4;
+  repeated SignedEnum signs = 5;
+  repeated SignedEnum packed_signs = 6 [packed = true];
+}
