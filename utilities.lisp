@@ -771,7 +771,7 @@ Parameters:
 (defun write-json-escaped-string (value stream)
   "Write STRING VALUE to STREAM enclosed in double quotes with RFC 8259 JSON escaping."
   (declare (type string value)
-           (type stream stream))
+           #-abcl (type stream stream))
   (write-char #\" stream)
   (let ((len (length value))
         (start 0))

@@ -42,7 +42,7 @@
 
 (defun write-newline-and-indent (stream count)
   "Write a newline followed by COUNT spaces to STREAM."
-  (declare (type stream stream)
+  (declare #-abcl (type stream stream)
            (type fixnum count))
   (write-char #\Newline stream)
   (loop repeat count
@@ -190,7 +190,7 @@ Parameters:
 
 (defun print-scalar-to-json (value type stream)
   "Print scalar VALUE of type TYPE to STREAM."
-  (declare (type stream stream))
+  #-abcl (declare (type stream stream))
   (ecase type
     ((int32 fixed32 uint32 sfixed32 sint32)
      (princ value stream))
@@ -210,7 +210,7 @@ Parameters:
 (defun print-enum-to-json (value type stream numeric-enums-p)
   "Print an enum VALUE of type TYPE to STREAM. If NUMERIC-ENUMS-P, then print the enums value
 rather than its name."
-  (declare (type stream stream))
+  #-abcl (declare (type stream stream))
   (when (eql type 'cl-protobufs.google.protobuf:null-value)
     (write-string "null" stream)
     (return-from print-enum-to-json))
@@ -239,7 +239,7 @@ Parameters:
   INDENT: If non-nil, the amount to indent when pretty-printing.
   STREAM: The stream to print to.
   CAMEL-CASE-P, NUMERIC-ENUMS-P: passed recursively to PRINT-FIELD-TO-JSON."
-  (declare (type stream stream))
+  #-abcl (declare (type stream stream))
   (write-char #\{ stream)
   (let ((pair-printed nil)
         (child-indent (and indent (i+ indent 2)))

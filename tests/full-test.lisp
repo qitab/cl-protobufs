@@ -28,10 +28,12 @@ Parameters
                                 :signal-condition-on-fail t))
 
 
-(define-constant +pwd+ #.(make-pathname
-                          :directory (pathname-directory
-                                      (or *compile-file-pathname* *load-pathname*)))
-                 :test #'equal)
+(define-constant +pwd+
+  #.(let ((path (or *compile-file-pathname* *load-pathname*)))
+      (when (typep path 'logical-pathname)
+        (setf path (translate-logical-pathname path)))
+      (make-pathname :name nil :type nil :version nil :defaults path))
+  :test #'equal)
 
 (define-constant +golden-file-name+
   (merge-pathnames "golden_message.data" +pwd+)

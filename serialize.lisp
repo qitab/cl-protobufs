@@ -674,7 +674,7 @@ Parameters:
                         (setf (car cell)
                               (make-hash-table :test (if (eql (proto-key-type map-desc) 'string)
                                                          #'equal
-                                                         #'eq))))
+                                                         #'eql))))
                       (let (map-tag map-len key-data start val-data)
                         (multiple-value-setq (map-len index)
                           (decode-uint32 buffer index))
@@ -1326,7 +1326,7 @@ Parameters:
                          (setq ,dest
                                (make-hash-table :test #',(if (eql (proto-key-type msg) 'string)
                                                              'equal
-                                                             'eq))))))
+                                                             'eql))))))
                  (let ((val-data ,(get-default-form (proto-value-type msg)
                                                     nil nil
                                                     (proto-value-kind msg)))
@@ -1399,11 +1399,15 @@ Parameters:
          (old-index (gensym "OLD-INDEX"))
          (lisp-type (proto-class message))
          (lisp-class (find-class lisp-type nil))
+         (structure-message-p (if lisp-class
+                                  (typep lisp-class 'structure-class)
+                                  #-sbcl (and (get-constructor-name lisp-type) t)
+                                  #+sbcl nil))
          (constructor-supplied-p (and constructor t))
          (direct-struct-p (if direct-struct-p-supplied-p
                               direct-struct-p
                               (and (null constructor)
-                                   (typep lisp-class 'structure-class))))
+                                   structure-message-p)))
          (vstruct (when direct-struct-p (gensym "STRUCT")))
          (hidden-constructor (when direct-struct-p
                                (get-constructor-name lisp-type)))
@@ -1475,7 +1479,7 @@ Parameters:
              (constructor
               (or constructor
                   (when (and (not direct-struct-p)
-                             (typep lisp-class 'structure-class))
+                             structure-message-p)
                     (let ((*package* (symbol-package lisp-type)))
                       (fintern "MAKE-~A" lisp-type))))))
         (def-pseudo-method :deserialize name

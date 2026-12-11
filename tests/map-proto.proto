@@ -50,3 +50,7 @@ message NestedMap {
   optional MapProto subfield = 2;
   optional int32 after = 3;
 }
+
+message MapUint64 {
+  map<uint64,string> uint64map = 1;
+}

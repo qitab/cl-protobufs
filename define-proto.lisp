@@ -509,7 +509,7 @@ but we want an internal version for the case where we deserialized an unknown
                    :type 'hash-table
                    :initform (if (eql key-type 'cl:string)
                                  '(make-hash-table :test #'equal)
-                                 '(make-hash-table :test #'eq))
+                                 '(make-hash-table :test #'eql))
                    :accessor field-name))
            (mfield (make-field-descriptor
                     :name (slot-name->proto field-name)

@@ -741,8 +741,8 @@ the result is PROTO-EQUAL with MSG."
 
 (deftest test-json-string-escapes-and-roundtrip (json-suite)
   (let* ((grinning #.(if (>= char-code-limit #x110000)
-                         (string (code-char #x1F600))
-                         (coerce (list (code-char #xD83D) (code-char #xDE00)) 'string)))
+                         '(string (code-char #x1F600))
+                         '(coerce (list (code-char #xD83D) (code-char #xDE00)) 'string)))
          (json-input
           (concatenate 'string
                        "{\"stringField\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t"
