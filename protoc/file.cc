@@ -71,7 +71,7 @@ FileGenerator::FileGenerator(const FileDescriptor* file,
     services_[i] = std::make_unique<ServiceGenerator>(file->service(i));
   }
 
-  file_->CopyTo(&file_proto_);
+  file_->CopyHeadingTo(&file_proto_);
 }
 
 FileGenerator::~FileGenerator() {}
@@ -152,6 +152,12 @@ void FileGenerator::GenerateSource(io::Printer* printer) {
     printer->Print(sep);
     sep = "\n ";
     printer->Print(":syntax :$syntax$\n", "syntax", file_proto_.syntax());
+  }
+  if (!strip_nonfunctional_codegen_ && file_proto_.has_edition()) {
+    printer->Print(sep);
+    sep = "\n ";
+    printer->Print(":edition \"$pck$\"", "pck",
+                   absl::StrCat(file_proto_.edition()));
   }
   if (!file_proto_.package().empty()) {
     printer->Print(sep); sep = "\n ";

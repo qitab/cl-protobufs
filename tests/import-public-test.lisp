@@ -45,21 +45,21 @@ Parameters
   "The shims' schemas import the re-exported files, which are loaded before them."
   (let ((shim-desc (find-file-descriptor 'pb:import-public-shim))
         (middle-desc (find-file-descriptor
-                      #P"import-public-middle.proto"))
+                      #P"import-public-middle.proto" #|g3-test-proto|#))
         (target-desc (find-file-descriptor
-                      #P"import-public-target.proto")))
-    (assert-equal '("import-public-middle.proto")
+                      #P"import-public-target.proto" #|g3-test-proto|#)))
+    (assert-equal '("import-public-middle.proto" #|g3-test-proto|#)
                   (pi::proto-imports shim-desc))
-    (assert-equal '("import-public-target.proto")
+    (assert-equal '("import-public-target.proto" #|g3-test-proto|#)
                   (pi::proto-imports middle-desc))
-    (assert-equal '("import-public-sibling.proto")
+    (assert-equal '("import-public-sibling.proto" #|g3-test-proto|#)
                   (pi::proto-imports target-desc))
     (assert-eq target-desc (find-file-descriptor 'target:import-public-target))
     (assert-true (find-file-descriptor
-                  #P"import-public-sibling.proto"))
+                  #P"import-public-sibling.proto" #|g3-test-proto|#))
     (assert-eq shim-desc
                (find-file-descriptor
-                #P"import-public-shim.proto"))))
+                #P"import-public-shim.proto" #|g3-test-proto|#))))
 
 (deftest test-consumer-uses-target-types (import-public-suite)
   "A consumer that only imports the shim can use the re-exported types,
@@ -131,7 +131,7 @@ Parameters
   (multiple-value-bind (symbol status) (shim-symbol "IMPORT-PUBLIC-SHIM")
     (assert-eq :external status)
     (assert-eq (find-file-descriptor
-                #P"import-public-shim.proto")
+                #P"import-public-shim.proto" #|g3-test-proto|#)
                (find-file-descriptor symbol))))
 
 (deftest test-reexport-file-symbols-skips-conflicts (import-public-suite)
@@ -139,7 +139,7 @@ Parameters
    but leaves names taken by a different symbol in TO-PACKAGE alone."
   (let ((from (make-package "CL-PROTOBUFS.TEST.IMPORT-PUBLIC.FROM" :use nil))
         (to (make-package "CL-PROTOBUFS.TEST.IMPORT-PUBLIC.TO" :use nil))
-        (path #P"synthetic-from.proto"))
+        (path #P"synthetic-from.proto" #|g3-test-proto|#))
     (unwind-protect
          (let* ((from-exported (intern "EXPORTED" from))
                 (from-conflict (intern "CONFLICT" from))

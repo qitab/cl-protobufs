@@ -30,13 +30,13 @@ Parameters
     ;; Confirms there are in-fact 3 imports on the testing deep-import-proto.
     (assert-eql 3 (length imports))
     ;; This is defined next to the test proto.
-    (assert-equal "deep-import-test-1.proto" (first imports))
+    (assert-equal "deep-import-test-1.proto" #|g3-test-proto|# (first imports))
     ;; this is defined in deep-import as "deep-import/deep-import-test-2".
     (assert-equal "deep-import/deep-import-test-2.proto" (second imports))
     ;; this is defined in deep-import as "deep-import-test-3" with the 
     ;; proto-pathname set relative to the testing directory. deep-import-proto 
     ;; sets a search path in order to find this file.
-    (assert-equal "deep-import-test-3.proto" (nth 2 imports))))
+    (assert-equal "deep-import-test-3.proto" #|g3-test-proto|# (nth 2 imports))))
 
 (deftest test-file-descriptors (deep-import-suite)
   "Ensure generated lisp files add their PROTO-SOURCE-FILE to CL-PROTOBUFS.IMPLEMENTATION."
@@ -49,7 +49,7 @@ Parameters
   (assert-true
    (cl-protobufs:find-file-descriptor "google/protobuf/deep-import-test-2.proto"))
   (assert-true
-   (cl-protobufs:find-file-descriptor #P"deep-import-test-3.proto")))
+   (cl-protobufs:find-file-descriptor #P"deep-import-test-3.proto" #|g3-test-proto|#)))
 
 (deftest test-make-sub-structures (deep-import-suite)
   "Ensure imported sub-structure can be made."

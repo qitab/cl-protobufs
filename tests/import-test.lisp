@@ -27,8 +27,8 @@ Parameters
   (let* ((descriptor (cl-protobufs:find-file-descriptor 'pb:import-proto))
          (imports (pi::proto-imports descriptor)))
     (assert-eql 2 (length imports))
-    (assert-equal "import-test-import-1.proto" (first imports))
-    (assert-equal "import-test-import-2.proto" (second imports))))
+    (assert-equal "import-test-import-1.proto" #|g3-test-proto|# (first imports))
+    (assert-equal "import-test-import-2.proto" #|g3-test-proto|# (second imports))))
 
 (deftest test-make-structure (import-suite)
   (assert-true (pb:make-import1))
