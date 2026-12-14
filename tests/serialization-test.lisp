@@ -88,7 +88,8 @@ Parameters
              (tser6  (serialize-to-bytes test6 'basic-test6))
              (tser7  (serialize-to-bytes test7 'basic-test7)))
          (assert-equalp #(#x08 #x96 #x01) tser1)
-         (assert-equalp #(#x08 #xEA #xFE #xFF #xFF #x0F) tser1b)
+         ;; Negative int32 values are sign-extended to ten bytes.
+         (assert-equalp #(#x08 #xEA #xFE #xFF #xFF #xFF #xFF #xFF #xFF #xFF #x01) tser1b)
          (assert-equalp #(#x12 #x07 #x74 #x65 #x73 #x74 #x69 #x6E #x67) tser2)
          (assert-equalp #(#x1A #x03 #x08 #x96 #x01) tser3)
          (assert-equalp #(#x1A #x09 #x12 #x07 #x74 #x65 #x73 #x74 #x69 #x6E #x67) tser4)
@@ -760,3 +761,70 @@ Parameters
            (check-nested-skipped-empty))
       (dolist (class message-classes)
         (clear-serialization-functions class)))))
+;;; Negative int32 and enum values are encoded as ten-byte varints, as in the
+;;; other protobuf implementations. The expected bytes come from Python
+;;; protobuf's SerializeToString for the same messages.
+
+(defun hex-to-bytes (string)
+  (let ((bytes (make-byte-vector (/ (length string) 2))))
+    (dotimes (i (length bytes) bytes)
+      (setf (aref bytes i)
+            (parse-integer string :start (* 2 i) :end (* 2 (1+ i)) :radix 16)))))
+
+(defun check-negative-int32-encoding (expected-hex message)
+  "Check that MESSAGE serializes to EXPECTED-HEX and that those bytes
+deserialize to a message equal to MESSAGE."
+  (let ((expected (hex-to-bytes expected-hex)))
+    (assert-equalp expected (serialize-to-bytes message))
+    (assert-true (proto-equal message
+                              (deserialize-from-bytes 'negative-int32 expected)))))
+
+(defun check-negative-int32-scalars ()
+  (check-negative-int32-encoding "08ffffffffffffffffff01"
+                                 (make-negative-int32 :int-value -1))
+  (check-negative-int32-encoding "08f9ffffffffffffffff01"
+                                 (make-negative-int32 :int-value -7))
+  (check-negative-int32-encoding "0880808080f8ffffffff01"
+                                 (make-negative-int32 :int-value (- (expt 2 31))))
+  (check-negative-int32-encoding "08ffffffff07"
+                                 (make-negative-int32 :int-value (1- (expt 2 31))))
+  (check-negative-int32-encoding
+   "10ffffffffffffffffff0110f9ffffffffffffffff011080808080f8ffffffff01"
+   (make-negative-int32 :ints (list -1 -7 (- (expt 2 31)))))
+  (check-negative-int32-encoding
+   "1a1fffffffffffffffffff01f9ffffffffffffffff0180808080f8ffffffff0101"
+   (make-negative-int32 :packed-ints (list -1 -7 (- (expt 2 31)) 1))))
+
+(defun check-negative-int32-enums ()
+  (check-negative-int32-encoding "20feffffffffffffffff01"
+                                 (make-negative-int32 :sign :signed-neg))
+  (check-negative-int32-encoding "28feffffffffffffffff012801"
+                                 (make-negative-int32 :signs (list :signed-neg :signed-pos)))
+  (check-negative-int32-encoding "320bfeffffffffffffffff0101"
+                                 (make-negative-int32
+                                  :packed-signs (list :signed-neg :signed-pos))))
+
+(defun check-negative-int32-five-byte-decoding ()
+  ;; Some writers encode a negative int32 as a five-byte varint. It still
+  ;; decodes to the same value.
+  (flet ((decode (hex) (deserialize-from-bytes 'negative-int32 (hex-to-bytes hex))))
+    (assert-eql -7 (negative-int32.int-value (decode "08f9ffffff0f")))
+    (assert-equal '(-7) (negative-int32.ints (decode "10f9ffffff0f")))
+    (assert-equal '(-7) (negative-int32.packed-ints (decode "1a05f9ffffff0f")))
+    (assert-eq :signed-neg (negative-int32.sign (decode "20feffffff0f")))
+    (assert-equal '(:signed-neg) (negative-int32.signs (decode "28feffffff0f")))
+    (assert-equal '(:signed-neg :signed-pos)
+                  (negative-int32.packed-signs (decode "3206feffffff0f01")))))
+
+(deftest negative-int32-serialization (serialization-suite)
+  (unwind-protect
+       (loop :for optimized :in '(nil t) :do
+         (when optimized
+           (let ((message (find-message-descriptor 'negative-int32 :error-p t)))
+             (handler-bind ((style-warning #'muffle-warning))
+               (eval (pi::generate-deserializer message))
+               (eval (pi::generate-serializer message)))))
+         (check-negative-int32-scalars)
+         (check-negative-int32-enums)
+         (check-negative-int32-five-byte-decoding))
+    (clear-serialization-functions 'negative-int32)))
