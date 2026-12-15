@@ -1,0 +1,39 @@
+// Copyright 2026 Google LLC
+//
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+syntax = "proto2";
+
+package truncated_input_test;
+
+// Messages used to check that deserialization never reads past the end of
+// the buffer or past the END given to the deserializer.
+
+message Inner {
+  optional int32 inner_int = 1;
+  optional string inner_str = 2;
+}
+
+message Outer {
+  optional bytes payload = 1;
+  optional string str = 2;
+  optional Inner inner = 3;
+  optional fixed64 f64 = 4;
+  optional int64 varint_value = 5;
+  repeated int32 packed_ints = 6 [packed = true];
+  repeated fixed32 packed_fixed = 7 [packed = true];
+  optional double dbl = 8;
+  optional group Grp = 9 {
+    optional int32 grp_int = 10;
+  }
+  map<string, int32> str_map = 11;
+  repeated Inner inners = 12;
+  repeated Color colors = 13 [packed = true];
+}
+
+enum Color {
+  RED = 0;
+  GREEN = 1;
+}
