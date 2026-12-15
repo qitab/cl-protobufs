@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lisp: [ sbcl, ccl, abcl ]
+        lisp: [ sbcl, ccl, abcl, ecl ]
 
     steps:
       - name: Update apt package list
@@ -39,6 +39,10 @@ jobs:
           git clone https://github.com/armedbear/abcl.git
           cd abcl
           ant
+
+      - name: Download ecl
+        if: matrix.lisp == 'ecl'
+        run: sudo apt-get install -y ecl
 
       - name: Cache Quicklisp
         id: cache-quicklisp
@@ -66,6 +70,9 @@ jobs:
             elif [ "${{ matrix.lisp }}" = "sbcl" ]; then
               sbcl --noinform --non-interactive --load quicklisp.lisp --eval "(quicklisp-quickstart:install :path \"$GITHUB_WORKSPACE/quicklisp/\")"
               sbcl --noinform --non-interactive --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql-util:without-prompting (ql:add-to-init-file))'
+            elif [ "${{ matrix.lisp }}" = "ecl" ]; then
+              ecl --load quicklisp.lisp --eval "(quicklisp-quickstart:install :path \"$GITHUB_WORKSPACE/quicklisp/\")" --eval '(ext:quit 0)'
+              ecl --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql-util:without-prompting (ql:add-to-init-file))' --eval '(ext:quit 0)'
             else
               ./abcl/abcl --batch --load quicklisp.lisp --eval "(quicklisp-quickstart:install :path \"$GITHUB_WORKSPACE/quicklisp/\") (quit)"
               ./abcl/abcl --batch --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql-util:without-prompting (ql:add-to-init-file)) (quit)'
@@ -142,6 +149,8 @@ jobs:
             ./ccl/lx86cl64 --batch --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql:quickload :clunit2)' --eval '(ql:quickload :trivial-benchmark)' --eval '(ql:quickload :cl-base64)' --eval '(ql:quickload :local-time)' --eval '(ql:quickload :babel)' --eval '(setf clunit:*clunit-report-format* :tap)' --eval '(ql:quickload :cl-protobufs)' --eval '(asdf:test-system :cl-protobufs)' --eval '(ccl:quit 0)' >> report || status=$?
           elif [ "${{ matrix.lisp }}" = "sbcl" ]; then
             sbcl --noinform --non-interactive --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql:quickload :clunit2)' --eval '(ql:quickload :trivial-benchmark)' --eval '(ql:quickload :cl-base64)' --eval '(ql:quickload :local-time)' --eval '(ql:quickload :babel)' --eval '(setf clunit:*clunit-report-format* :tap)' --eval '(ql:quickload :cl-protobufs)' --eval '(asdf:test-system :cl-protobufs)' >> report || status=$?
+          elif [ "${{ matrix.lisp }}" = "ecl" ]; then
+            ecl --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql:quickload :clunit2)' --eval '(ql:quickload :trivial-benchmark)' --eval '(ql:quickload :cl-base64)' --eval '(ql:quickload :local-time)' --eval '(ql:quickload :babel)' --eval '(setf clunit:*clunit-report-format* :tap)' --eval '(ql:quickload :cl-protobufs)' --eval '(asdf:test-system :cl-protobufs)' --eval '(ext:quit 0)' < /dev/null >> report || status=$?
           else
             ./abcl/abcl --batch --load "$GITHUB_WORKSPACE/quicklisp/setup.lisp" --eval '(ql:quickload :clunit2)' --eval '(ql:quickload :trivial-benchmark)' --eval '(ql:quickload :cl-base64)' --eval '(ql:quickload :local-time)' --eval '(ql:quickload :babel)' --eval '(setf clunit:*clunit-report-format* :tap)' --eval '(ql:quickload :cl-protobufs)' --eval '(asdf:test-system :cl-protobufs)' >> report || status=$?
           fi
