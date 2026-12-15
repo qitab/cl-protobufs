@@ -265,6 +265,12 @@ and functionality for working with them."
                   :proto-search-path ("../" "../google/protobuf/"))
                  (:file "lazy-test")))
 
+   (:module "truncated-input-test"
+    :serial t
+    :pathname ""
+    :components ((:protobuf-source-file "truncated-input")
+                 (:file "truncated-input-test")))
+
    (:module "float-test"
     :serial t
     :pathname ""
