@@ -679,29 +679,31 @@ Parameters:
                               (make-hash-table :test (if (eql (proto-key-type map-desc) 'string)
                                                          #'equal
                                                          #'eql))))
-                      (let (map-tag map-len key-data start val-data)
+                      (let (map-tag map-len key-data start map-end val-data)
                         (multiple-value-setq (map-len index)
                           (decode-uint32 buffer index limit))
                         (setq start index)
                         (check-limit start map-len limit)
+                        ;; Entries are decoded with the end of the map entry as their limit.
+                        (setq map-end (+ map-len start))
                         (loop
-                          (when (>= index (+ map-len start))
+                          (when (>= index map-end)
                             (assert key-data)
                             (setf (gethash key-data (car cell)) val-data)
                             (return))
                           (multiple-value-setq (map-tag index)
-                            (decode-uint32 buffer index limit))
+                            (decode-uint32 buffer index map-end))
                           ;; Check if data on the wire is a key
                           ;; Keys are always scalar types, so
                           ;; just deserialize it.
                           (if (= 1 (ilogand (iash map-tag -3) +max-field-number+))
                               (multiple-value-setq (key-data index)
-                                (deserialize-scalar (proto-key-type map-desc) buffer index limit))
+                                (deserialize-scalar (proto-key-type map-desc) buffer index map-end))
                               ;; Otherwise it must be a value, which has
                               ;; arbitrary type.
                               (multiple-value-setq (val-data index)
                                 (deserialize-structure-object-field
-                                 (proto-value-type map-desc) buffer index limit map-tag nil nil))))))
+                                 (proto-value-type map-desc) buffer index map-end map-tag nil nil))))))
                     (rplaca cell
                             (progn
                               (multiple-value-setq (data index)
@@ -1339,23 +1341,26 @@ Parameters:
                  (let ((val-data ,(get-default-form (proto-value-type msg)
                                                     nil nil
                                                     (proto-value-kind msg)))
-                       map-tag map-len key-data start)
+                       map-tag map-len key-data start map-end)
                    (multiple-value-setq (map-len ,vidx)
                      (decode-uint32 ,vbuf ,vidx ,vlim))
                    (setq start ,vidx)
                    (check-limit start map-len ,vlim)
+                   ;; Entries are decoded with the end of the map entry as their limit.
+                   (setq map-end (+ map-len start))
                    (loop
-                     (when (>= ,vidx (+ map-len start))
+                     (when (>= ,vidx map-end)
                        (setf (gethash key-data ,dest) val-data)
                        (return))
                      (multiple-value-setq (map-tag ,vidx)
-                       (decode-uint32 ,vbuf ,vidx ,vlim))
+                       (decode-uint32 ,vbuf ,vidx map-end))
                      (if (= 1 (ilogand (iash map-tag -3) +max-field-number+))
                          (multiple-value-setq (key-data ,vidx)
-                           (deserialize-scalar ',(proto-key-type msg) ,vbuf ,vidx ,vlim))
-                         ,(generate-non-repeated-field-deserializer
-                           (proto-value-type msg) (proto-value-kind msg)
-                           2 nil vbuf vidx 'val-data)))))
+                           (deserialize-scalar ',(proto-key-type msg) ,vbuf ,vidx map-end))
+                         ,(let ((*deserializer-limit* 'map-end))
+                            (generate-non-repeated-field-deserializer
+                             (proto-value-type msg) (proto-value-kind msg)
+                             2 nil vbuf vidx 'val-data))))))
               (make-wire-tag $wire-type-string index)))))))
 
 (defun slot-value-to-slot-name-symbol (slot-value)
