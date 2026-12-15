@@ -22,8 +22,7 @@ Parameters:
                           (and (pathnamep name) name))))
         (and pathname
              (pathname-directory pathname)
-             (values (gethash (make-pathname :name (pathname-name pathname)
-                                             :type (pathname-type pathname))
+             (values (gethash (pathname (file-namestring pathname))
                               *file-descriptors*))))))
 
 (defun add-file-descriptor (pathname symbol)
@@ -32,8 +31,7 @@ Parameters:
   (let ((desc (find-file-descriptor symbol)))
     (setf (gethash pathname *file-descriptors*) desc)
     (when (and (pathnamep pathname) (pathname-directory pathname))
-      (setf (gethash (make-pathname :name (pathname-name pathname)
-                                    :type (pathname-type pathname))
+      (setf (gethash (pathname (file-namestring pathname))
                      *file-descriptors*)
             desc))))
 

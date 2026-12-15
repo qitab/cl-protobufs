@@ -389,7 +389,8 @@
           (incf idx)
           (setf word
                 (logior (logand (ash (logand byte 127) (the (mod 64) shift))
-                                #+sbcl sb-ext:most-positive-word)
+                                #+sbcl sb-ext:most-positive-word
+                                #-sbcl #xFFFFFFFFFFFFFFFF)
                         word))
           (unless (logbitp 7 byte) (return)))
         (incf shift 7))
@@ -419,7 +420,7 @@
          (fixnump (<= bits (integer-length most-negative-fixnum)))
          (ldb (if fixnump 'ildb 'ldb))
          (ash (if fixnump 'iash 'ash))
-         (decf (if fixnump 'idecf 'decf))
+         (decf (if fixnump 'i- '-))
          (logior (if fixnump 'ilogior 'logior)))
     ;; Each platform's expansion only uses some of these.
     (declare (ignorable sap-ref signed-sap-ref ldb ash decf logior))
@@ -545,8 +546,6 @@
           for places fixnum upfrom 0 by 8
           for byte fixnum = (prog1 (aref buffer index) (iincf index))
           do (setq bits (logior bits (ash byte places))))
-    (when (i= (ldb (byte 1 31) bits) 1)             ; sign bit set, so negative value
-      (decf bits #.(ash 1 32)))
     (values (float-features:bits-single-float bits) index)))
 
 (declaim (ftype (function ((simple-array (unsigned-byte 8) (*)) array-index)
