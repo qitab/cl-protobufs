@@ -452,7 +452,7 @@ Arguments:
   #+ccl (ccl::type-expand type)
   #+clisp (ext:type-expand type)
   #+cmu (kernel:type-expand type)
-  #+(or ecl mkcl) (si::expand-deftype type)
+  #+(or ecl mkcl) (si::expand-deftype type #+ecl nil)
   #+lispworks (type:expand-user-type type)
   #+sbcl (sb-ext:typexpand type)
   #-(or abcl allegro ccl clisp cmu ecl lispworks mkcl sbcl xcl) type)
