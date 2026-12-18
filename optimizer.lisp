@@ -240,7 +240,7 @@
             (setq equiv (nconc equiv (list (list* dsd msgtype))))
             (nconc pair msgtype)))))
   (flet ((install (name lambda-list body)
-           (let ((expr `(sb-int:named-lambda ,name ,lambda-list
+           (let ((expr `(lambda ,lambda-list
                           ;; word-sized integers produces efficiency notes
                           (declare (sb-ext:muffle-conditions sb-ext:compiler-note))
                           ,@body)))
@@ -334,13 +334,13 @@
                                   (h (,mphlambda
                                       (ldb (byte 32 0) (layout-clos-hash L)))))
                              (if (and (< h ,n-choices) (eq (aref ,layouts h) L)) h))))
-                    (values (sb-int:named-lambda (setf ,sym) ,setter-args
+                    (values (lambda ,setter-args
                               (declare (instance obj))
                               (let ((i (dispatch obj)))
                                 (unless i (error "~S can not be applied to ~S" '(setf ,sym) obj))
                                 (funcall (truly-the function (aref ,setf-funs i))
                                          ,@setter-args)))
-                            (sb-int:named-lambda ,sym ,getter-args
+                            (lambda ,getter-args
                               (declare (instance obj))
                               (let ((i (dispatch obj)))
                                 (unless i (error "~S can not be applied to ~S" ',sym obj))
@@ -355,7 +355,7 @@
                     ((push nth remhash) '(arg0 obj))
                     (length '(obj)))))
         (compile overloaded-name
-         `(sb-int:named-lambda ,overloaded-name ,args
+         `(lambda ,args
             (declare (instance obj))
             (let* ((L (%instance-layout obj))
                    (h (,mphlambda (ldb (byte 32 0) (layout-clos-hash L)))))
