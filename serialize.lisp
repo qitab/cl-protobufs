@@ -346,8 +346,12 @@ Parameters:
    TYPE is a symbol naming the type to be deserialized.
    START is the first byte.
    END is the last byte plus one.
-   Returns two values: the new object and the final index into BUFFER."
+   Returns two values: the new object and the final index into BUFFER.
+   Signals a decode-error if the data between START and END is truncated."
   (check-type type symbol)
+  (unless (<= 0 start end (length buffer))
+    (protobuf-error "Invalid range [~D, ~D) for a buffer of length ~D"
+                    start end (length buffer)))
   (with-top-level-recursion-limit
     (let ((fast-function (custom-deserializer type)))
       (if fast-function
@@ -575,7 +579,7 @@ Parameters:
     (loop
       (setf old-index index)
       (multiple-value-setq (tag index)
-        (if (i< index limit) (decode-uint32 buffer index) (values 0 index)))
+        (if (i< index limit) (decode-uint32 buffer index limit) (values 0 index)))
       (when (i= tag end-tag)
         ;; We're done if we've gotten to the end index or
         ;; we see an end tag that matches a previous group's start tag
@@ -677,42 +681,45 @@ Parameters:
                                                          #'eql))))
                       (let (map-tag map-len key-data start val-data)
                         (multiple-value-setq (map-len index)
-                          (decode-uint32 buffer index))
+                          (decode-uint32 buffer index limit))
                         (setq start index)
+                        (check-limit start map-len limit)
                         (loop
                           (when (>= index (+ map-len start))
                             (assert key-data)
                             (setf (gethash key-data (car cell)) val-data)
                             (return))
                           (multiple-value-setq (map-tag index)
-                            (decode-uint32 buffer index))
+                            (decode-uint32 buffer index limit))
                           ;; Check if data on the wire is a key
                           ;; Keys are always scalar types, so
                           ;; just deserialize it.
                           (if (= 1 (ilogand (iash map-tag -3) +max-field-number+))
                               (multiple-value-setq (key-data index)
-                                (deserialize-scalar (proto-key-type map-desc) buffer index))
+                                (deserialize-scalar (proto-key-type map-desc) buffer index limit))
                               ;; Otherwise it must be a value, which has
                               ;; arbitrary type.
                               (multiple-value-setq (val-data index)
                                 (deserialize-structure-object-field
-                                 (proto-value-type map-desc) buffer index map-tag nil nil))))))
+                                 (proto-value-type map-desc) buffer index limit map-tag nil nil))))))
                     (rplaca cell
                             (progn
                               (multiple-value-setq (data index)
                                 (deserialize-structure-object-field
-                                 type buffer index tag repeated-p lazy-p cell))
+                                 type buffer index limit tag repeated-p lazy-p cell))
                               data))))))))))
 
 
 (defun deserialize-structure-object-field
-    (type buffer index tag repeated-p lazy-p &optional (cell nil))
+    (type buffer index limit tag repeated-p lazy-p &optional (cell nil))
   "Deserialize a single field from the wire, and return it.
+Signals a decode-error if the field runs past LIMIT.
 
 Parameters:
   TYPE: The class of the field to deserialize.
   BUFFER: The buffer to deserialize from.
   INDEX: The index of the buffer to read.
+  LIMIT: The end of the data the field must fit in.
   TAG: The protobuf tag of the field to deserialize.
   REPEATED-P: True if and only if the field is repeated
   LAZY-P: True if and only if the field is lazy
@@ -723,14 +730,14 @@ Parameters:
      (cond ((and (packed-type-p type)
                  (length-encoded-tag-p tag))
             (multiple-value-bind (data new-index)
-              (deserialize-packed type buffer index)
+              (deserialize-packed type buffer index limit)
             ;; Multiple occurrences of packed fields must append.
             ;; All repeating fields will be reversed before calling
             ;; the structure constructor, so reverse here to counteract.
             (values (nreconc data (car cell)) new-index)))
            (t
             (multiple-value-bind (data new-index)
-              (deserialize-scalar type buffer index)
+              (deserialize-scalar type buffer index limit)
               (values (if repeated-p (cons data (car cell)) data)
                       new-index)))))
     (t (let ((enum (find-enum-descriptor type)))
@@ -738,12 +745,12 @@ Parameters:
              (cond ((length-encoded-tag-p tag)
                     (multiple-value-bind (data new-index)
                       (deserialize-packed-enum (enum-descriptor-values enum)
-                                               buffer index)
+                                               buffer index limit)
                     (values (nreconc data (car cell)) new-index)))
                    (t
                     (multiple-value-bind (data new-index)
                       (deserialize-enum (enum-descriptor-values enum)
-                                        buffer index)
+                                        buffer index limit)
                       (values (if repeated-p (cons data (car cell)) data)
                               new-index))))
              (let* ((submessage (find-message-descriptor type :error-p t))
@@ -757,18 +764,15 @@ Parameters:
                    (multiple-value-bind (obj end)
                        (with-recursion-depth-limit
                          (cond (deserializer
-                                (funcall deserializer buffer index (length buffer) end-tag))
+                                (funcall deserializer buffer index limit end-tag))
                                (t
                                 (%deserialize
-                                 submessage buffer index nil end-tag))))
+                                 submessage buffer index limit end-tag))))
                      (values (if repeated-p (cons obj (car cell)) obj)
                              end))
                    (multiple-value-bind (embedded-msg-len start)
-                       (decode-uint32 buffer index)
-                     (when (> embedded-msg-len (i- (length buffer) start))
-                       (protobuf-error
-                        "Sub-message length ~D exceeds remaining buffer length ~D"
-                        embedded-msg-len (i- (length buffer) start)))
+                       (decode-uint32 buffer index limit)
+                     (check-limit start embedded-msg-len limit)
                      (let* ((end (+ start embedded-msg-len))
                             (obj
                              (cond (lazy-p
@@ -1033,6 +1037,15 @@ Parameters:
                           (unknown-field-type class field message)))))
          ((nil) nil)))))
 
+(defvar *deserializer-limit* nil
+  "While a deserializer is being generated: the symbol naming the end of the
+   data the field being generated must fit in, or NIL for the end of the buffer.")
+
+(defun deserializer-limit-form (vbuf)
+  "The form for the end of the data a generated field deserializer reading
+   from VBUF must stay below: *DESERIALIZER-LIMIT*, or the length of VBUF."
+  (or *deserializer-limit* `(length ,vbuf)))
+
 (defun generate-field-deserializer (message field vbuf vidx &optional vstruct)
   "Generate a deserializer for a single field.
 
@@ -1154,7 +1167,8 @@ Parameters:
                   (or (find-message-descriptor class)
                       (find-enum-descriptor class)
                       (find-map-descriptor class))))
-        (elem-type (pick-vector-element-type class)))
+        (elem-type (pick-vector-element-type class))
+        (vlim (deserializer-limit-form vbuf)))
     (flet ((call-deserializer (msg vbuf start end &optional (end-tag 0))
              `(with-recursion-depth-limit
                 ,(call-pseudo-method :deserialize msg vbuf start end end-tag)))
@@ -1170,15 +1184,15 @@ Parameters:
                     (packed-tag (when (packed-type-p class)
                                   (packed-tag index)))
                     (non-packed-form `(multiple-value-bind (val next-index)
-                                          (deserialize-scalar ',class ,vbuf ,vidx)
+                                          (deserialize-scalar ',class ,vbuf ,vidx ,vlim)
                                         (setq ,vidx next-index)
                                         ,(emit-push 'val)))
                     (packed-form (if direct-vector-p
                                      `(setq ,vidx
                                             (deserialize-packed-into-vector
-                                             ',class ,vbuf ,vidx ,dest))
+                                             ',class ,vbuf ,vidx ,dest ,vlim))
                                      `(multiple-value-bind (x idx)
-                                          (deserialize-packed ',class ,vbuf ,vidx)
+                                          (deserialize-packed ',class ,vbuf ,vidx ,vlim)
                                         (setq ,vidx idx)
                                         ;; Packed runs and unpacked elements may be interleaved on
                                         ;; the wire; DEST accumulates elements in reverse order so
@@ -1196,16 +1210,13 @@ Parameters:
                        (tag2 (make-wire-tag $wire-type-end-group index)))
                    (values `(multiple-value-bind (obj end)
                                 ,(call-deserializer
-                                  msg vbuf vidx (- array-dimension-limit 2) tag2)
+                                  msg vbuf vidx vlim tag2)
                               (setq ,vidx end)
                               ,(emit-push 'obj))
                            tag1))
                  (values `(multiple-value-bind (payload-len payload-start)
-                              (decode-uint32 ,vbuf ,vidx)
-                            (when (> payload-len (i- (length ,vbuf) payload-start))
-                              (protobuf-error
-                               "Sub-message length ~D exceeds remaining buffer length ~D"
-                               payload-len (i- (length ,vbuf) payload-start)))
+                              (decode-uint32 ,vbuf ,vidx ,vlim)
+                            (check-limit payload-start payload-len ,vlim)
                             ;; This index points *after* the sub-message,
                             ;; but incrementing it now serves to computes the LIMIT
                             ;; for the recursive call. And we don't need
@@ -1224,18 +1235,18 @@ Parameters:
                     (packed-tag (packed-tag index))
                     (non-packed-form `(multiple-value-bind (x idx)
                                           (deserialize-enum
-                                           '(,@(enum-descriptor-values msg)) ,vbuf ,vidx)
+                                           '(,@(enum-descriptor-values msg)) ,vbuf ,vidx ,vlim)
                                         (setq ,vidx idx)
                                         ,(emit-push 'x)))
                     (packed-form (if direct-vector-p
                                      `(setq ,vidx
                                             (deserialize-packed-enum-into-vector
                                              '(,@(enum-descriptor-values msg))
-                                             ,vbuf ,vidx ,dest))
+                                             ,vbuf ,vidx ,dest ,vlim))
                                      `(multiple-value-bind (x idx)
                                           (deserialize-packed-enum
                                            '(,@(enum-descriptor-values msg))
-                                           ,vbuf ,vidx)
+                                           ,vbuf ,vidx ,vlim)
                                         (setq ,vidx idx)
                                         ;; Packed runs and unpacked elements may be interleaved on
                                         ;; the wire; DEST accumulates elements in reverse order so
@@ -1265,7 +1276,8 @@ Parameters:
                   (not (scalarp class))
                   (or (find-message-descriptor class)
                       (find-enum-descriptor class)
-                      (find-map-descriptor class)))))
+                      (find-map-descriptor class))))
+        (vlim (deserializer-limit-form vbuf)))
     (flet ((call-deserializer (msg vbuf start end &optional (end-tag 0))
              `(with-recursion-depth-limit
                 ,(call-pseudo-method :deserialize msg vbuf start end end-tag)))
@@ -1280,7 +1292,7 @@ Parameters:
                     ,decode-form))))
       (cond ((scalarp class)
              (values
-              (emit-mv-decode `(deserialize-scalar ',class ,vbuf ,vidx))
+              (emit-mv-decode `(deserialize-scalar ',class ,vbuf ,vidx ,vlim))
               (make-tag class index)))
             ((typep msg 'message-descriptor)
              (if (eq kind :group)
@@ -1289,7 +1301,7 @@ Parameters:
                    (values
                     (emit-mv-decode
                      (call-deserializer
-                      msg vbuf vidx (- array-dimension-limit 2) tag2))
+                      msg vbuf vidx vlim tag2))
                     tag1))
                  (let ((decode-expr
                          (if lazy-p
@@ -1298,11 +1310,8 @@ Parameters:
                              (call-deserializer msg vbuf 'payload-start vidx))))
                    (values
                     `(multiple-value-bind (payload-len payload-start)
-                         (decode-uint32 ,vbuf ,vidx)
-                       (when (> payload-len (i- (length ,vbuf) payload-start))
-                         (protobuf-error
-                          "Sub-message length ~D exceeds remaining buffer length ~D"
-                          payload-len (i- (length ,vbuf) payload-start)))
+                         (decode-uint32 ,vbuf ,vidx ,vlim)
+                       (check-limit payload-start payload-len ,vlim)
                        (setq ,vidx (+ payload-start payload-len))
                        ;; If this field is declared lazy, then don't deserialize.
                        ;; Instead, create a new message with %%BYTES field set to
@@ -1315,7 +1324,7 @@ Parameters:
             ((typep msg 'enum-descriptor)
              (values
               (emit-mv-decode
-               `(deserialize-enum '(,@(enum-descriptor-values msg)) ,vbuf ,vidx))
+               `(deserialize-enum '(,@(enum-descriptor-values msg)) ,vbuf ,vidx ,vlim))
               (make-wire-tag $wire-type-varint index)))
             ((typep msg 'map-descriptor)
              (values
@@ -1332,17 +1341,18 @@ Parameters:
                                                     (proto-value-kind msg)))
                        map-tag map-len key-data start)
                    (multiple-value-setq (map-len ,vidx)
-                     (decode-uint32 ,vbuf ,vidx))
+                     (decode-uint32 ,vbuf ,vidx ,vlim))
                    (setq start ,vidx)
+                   (check-limit start map-len ,vlim)
                    (loop
                      (when (>= ,vidx (+ map-len start))
                        (setf (gethash key-data ,dest) val-data)
                        (return))
                      (multiple-value-setq (map-tag ,vidx)
-                       (decode-uint32 ,vbuf ,vidx))
+                       (decode-uint32 ,vbuf ,vidx ,vlim))
                      (if (= 1 (ilogand (iash map-tag -3) +max-field-number+))
                          (multiple-value-setq (key-data ,vidx)
-                           (deserialize-scalar ',(proto-key-type msg) ,vbuf ,vidx))
+                           (deserialize-scalar ',(proto-key-type msg) ,vbuf ,vidx ,vlim))
                          ,(generate-non-repeated-field-deserializer
                            (proto-value-type msg) (proto-value-kind msg)
                            2 nil vbuf vidx 'val-data)))))
@@ -1451,7 +1461,8 @@ Parameters:
           (when (and (include-field field)
                      (not (skip-field field)))
             (multiple-value-bind (tags deserializers nslot rslot oneof-slot)
-                (generate-field-deserializer message field vbuf vidx vstruct)
+                (let ((*deserializer-limit* vlim))
+                  (generate-field-deserializer message field vbuf vidx vstruct))
               (assert tags)
               (assert deserializers)
               (loop for tag in tags
@@ -1510,7 +1521,7 @@ Parameters:
                   ,@(unless save-skipped-bytes-p
                       `((setf ,old-index ,vidx)))
                   (multiple-value-setq (tag ,vidx)
-                    (if (i< ,vidx ,vlim) (decode-uint32 ,vbuf ,vidx) (values 0 ,vidx)))
+                    (if (i< ,vidx ,vlim) (decode-uint32 ,vbuf ,vidx ,vlim) (values 0 ,vidx)))
                   (when (i= tag ,vendtag)
                     (return-from :deserialize-function
                       ,(if direct-struct-p
