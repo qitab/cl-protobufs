@@ -245,16 +245,18 @@
       (assert-true (proto-equal test4 (round-trip test4))))))
 
 (deftest map-entry-overshoot-test (map-suite)
+  ;; The entry is 4 octets long but its value (#x2a) lies past the end of
+  ;; the entry. Python protobuf rejects this as corrupt; so do we.
   (let ((bytes (make-array 7 :element-type '(unsigned-byte 8)
                              :initial-contents '(#x0a #x04 #x08 #x80 #x01 #x10 #x2a))))
     (unwind-protect
          (progn
            (clear-serialization-functions)
-           (let ((res (deserialize-from-bytes 'map-all bytes)))
-             (assert-eql (values 42 t) (map-all.intmap-gethash 128 res)))
+           (assert-condition cl-protobufs:decode-error
+                             (deserialize-from-bytes 'map-all bytes))
            (create-serialization-functions)
-           (let ((res (deserialize-from-bytes 'map-all bytes)))
-             (assert-eql (values 42 t) (map-all.intmap-gethash 128 res))))
+           (assert-condition cl-protobufs:decode-error
+                             (deserialize-from-bytes 'map-all bytes)))
       (clear-serialization-functions))))
 
 ;; Verify that integer maps use EQL so bignum keys (e.g. uint64 on 64-bit Lisps,
