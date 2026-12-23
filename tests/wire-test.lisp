@@ -866,4 +866,49 @@ Paramaters:
         (assert-eql 2000 count)
         (assert-eql 0 consed)))))
 
+(deftest test-length-prefix-reservation (wire-format-suite)
+  (assert-eql (length32 #xffffffff) pi::+submsg-len-space-reservation+))
+
+#+(and sbcl 64-bit)
+(deftest test-encode-octets-5-byte-varint-length (wire-format-suite)
+  ;; Length >= 2^28 needs a 5-byte varint prefix; with an initial 100-byte
+  ;; block, the second block also ends at index 2^28 + 6, past 28 bits.
+  (let* ((len (+ (ash 1 28) 100))
+         (payload (make-array len :element-type '(unsigned-byte 8)
+                                  :initial-element 0))
+         (buf (make-octet-buffer 100))
+         (tail-offset (+ 1 5 (1- len)))
+         (expected-total (+ 1 5 len 1 1 70))
+         (head (make-array 7 :element-type '(unsigned-byte 8)
+                             :initial-element 0))
+         (tail (make-array 4 :element-type '(unsigned-byte 8)
+                             :initial-element 0))
+         (pos 0))
+    (setf (aref payload 0) #xAA
+          (aref payload (1- len)) #xBB)
+    (encode-uint32 #x0A buf)
+    (assert-eql (+ 5 len) (pi::encode-octets payload buf))
+    (assert-eql (+ (ash 1 28) 6) (pi::buffer-index buf))
+    (encode-uint32 #x2A buf)
+    (pi::encode-string (make-string 70 :initial-element #\x) buf)
+    (let ((compacted (compactify-blocks buf)))
+      (assert-eql expected-total (pi::serialized-protobuf-total-length compacted))
+      (flet ((copy-window (block block-len target start)
+               (let ((lo (max pos start))
+                     (hi (min (+ pos block-len) (+ start (length target)))))
+                 (when (< lo hi)
+                   (replace target block
+                            :start1 (- lo start)
+                            :start2 (- lo pos)
+                            :end2 (- hi pos))))))
+        (pi::call-with-each-block
+         (lambda (block block-len)
+           (copy-window block block-len head 0)
+           (copy-window block block-len tail tail-offset)
+           (incf pos block-len))
+         compacted))
+      (assert-eql expected-total pos)
+      (assert-equalp #(#x0A #xE4 #x80 #x80 #x80 #x01 #xAA) head)
+      (assert-equalp #(#xBB #x2A #x46 #x78) tail))))
+
 

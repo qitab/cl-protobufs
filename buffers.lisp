@@ -32,7 +32,7 @@
   (block  nil :type (simple-array * 1))
   ;; Index into current block at which next element may be written.
   ;; The block is full when index is equal to (LENGTH BLOCK).
-  (index  0   :type (unsigned-byte 28))
+  (index  0   :type array-index)
   ;; The entire list of blocks
   (chain  nil :type cons)
   ;; The cons cell whose car is BLOCK. This slot acts primarily

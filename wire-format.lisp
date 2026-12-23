@@ -1122,10 +1122,8 @@
   #-sbcl
   (string-to-utf8-octets string))
 
-;; The number of bytes to reserve to write a 'uint32' for the length of
-;; a sub-message. In theory a uint32 should reserve 5 bytes,
-;; but in submessage lengths can't, practically speaking, need that.
-(defconstant +SUBMSG-LEN-SPACE-RESERVATION+ 4)
+(defconstant +SUBMSG-LEN-SPACE-RESERVATION+ 5
+  "Bytes reserved for a uint32 varint length prefix (up to 5 for >= 2^28).")
 
 ;; Convert a STRING to UTF-8 and write into BUFFER.
 ;; If the string is purely ASCII, no UTF-8 conversion occurs, and only one
